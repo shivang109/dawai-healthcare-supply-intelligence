@@ -1,0 +1,6 @@
+{
+  "name": "DAWAI – Healthcare Supply Intelligence",
+  "description": "AI-powered healthcare supply chain intelligence platform for predicting medicine shortages, preventing expiry wastage, and coordinating stock redistribution across connected facilities.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

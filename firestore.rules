@@ -1,0 +1,203 @@
+rules_version = '2';
+
+// ===============================================================
+// DAWAI Healthcare Supply Intelligence - Cloud Firestore Security Rules
+// Firebase Project ID: dawai-bfee2
+// ===============================================================
+//
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: {userId} (must match Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, must equal request.auth.uid)
+//   - fullName: string (required, 2..120 chars, mutable by owner)
+//   - email: string (required, immutable, 5..180 chars)
+//   - healthcareFacility: string (required, 2..160 chars, mutable by owner)
+//   - role: string (required, immutable on client updates; must be
+//       'Pharmacy Manager' on client self-signup; valid system roles:
+//       'Hospital Administrator', 'Pharmacy Manager',
+//       'Supply Chain Manager', 'System Administrator')
+//   - createdAt: timestamp (required, immutable, must equal request.time on create)
+//   - requestedRole: string (optional, immutable on client updates; if present
+//       must be in ['Hospital Administrator', 'Pharmacy Manager', 'Supply Chain Manager'])
+//   - facilityId: string | null (optional, immutable on client updates; if string, 1..80 chars)
+//   - title: string (optional, 1..120 chars, mutable by owner)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the caller is authenticated via Firebase Auth
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the target document path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify UID field matches the authenticated user on create
+    function uidUnchanged() {
+      return ('uid' in request.resource.data) &&
+        request.resource.data.uid is string &&
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure UID field is not modified on update
+    function uidNotModified() {
+      return ('uid' in request.resource.data) &&
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist on the resulting document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate the resulting document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Ensure specified immutable/privileged fields are unchanged on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate a required string field's type and length bounds
+    function validStringLength(data, field, minLen, maxLen) {
+      return (field in data) &&
+        data[field] is string &&
+        data[field].size() >= minLen &&
+        data[field].size() <= maxLen;
+    }
+
+    // Validate an optional string field (if present, must satisfy type and length bounds)
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() >= minLen &&
+         data[field].size() <= maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidRole(role) {
+      return role is string &&
+        role in [
+          'Hospital Administrator',
+          'Pharmacy Manager',
+          'Supply Chain Manager',
+          'System Administrator'
+        ];
+    }
+
+    function isValidRequestedRole(data) {
+      return !('requestedRole' in data) ||
+        (data.requestedRole is string &&
+         data.requestedRole in [
+           'Hospital Administrator',
+           'Pharmacy Manager',
+           'Supply Chain Manager'
+         ]);
+    }
+
+    function isValidFacilityId(data) {
+      return !('facilityId' in data) ||
+        data.facilityId == null ||
+        (data.facilityId is string &&
+         data.facilityId.size() >= 1 &&
+         data.facilityId.size() <= 80);
+    }
+
+    function isValidUserProfile(data) {
+      return hasRequiredFields([
+               'uid',
+               'fullName',
+               'email',
+               'healthcareFacility',
+               'role',
+               'createdAt'
+             ]) &&
+             hasOnlyAllowedFields([
+               'uid',
+               'fullName',
+               'email',
+               'healthcareFacility',
+               'role',
+               'createdAt',
+               'requestedRole',
+               'facilityId',
+               'title'
+             ]) &&
+             data.uid is string &&
+             data.uid == request.auth.uid &&
+             validStringLength(data, 'fullName', 2, 120) &&
+             validStringLength(data, 'email', 5, 180) &&
+             validStringLength(data, 'healthcareFacility', 2, 160) &&
+             isValidRole(data.role) &&
+             data.createdAt is timestamp &&
+             isValidRequestedRole(data) &&
+             isValidFacilityId(data) &&
+             isValidOptionalString(data, 'title', 1, 120);
+    }
+
+    // ===============================================================
+    // Collection Rules: users/{userId}
+    // ===============================================================
+
+    match /users/{userId} {
+      // Only the profile owner can read their own profile document
+      allow get: if isOwner(userId);
+
+      // Prevent profile enumeration across users
+      allow list: if false;
+
+      // Self-signup creation: owner-only, strict schema, lowest-privilege default role, server timestamp
+      allow create: if isOwner(userId) &&
+                       uidUnchanged() &&
+                       isValidUserProfile(request.resource.data) &&
+                       request.resource.data.role == 'Pharmacy Manager' &&
+                       request.resource.data.createdAt == request.time;
+
+      // Profile updates: owner-only, immutable/privileged fields locked, only fullName/healthcareFacility/title mutable
+      allow update: if isOwner(userId) &&
+                       uidNotModified() &&
+                       isValidUserProfile(request.resource.data) &&
+                       areImmutableFieldsUnchanged([
+                         'uid',
+                         'email',
+                         'role',
+                         'createdAt',
+                         'requestedRole',
+                         'facilityId'
+                       ]) &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                         'fullName',
+                         'healthcareFacility',
+                         'title'
+                       ]);
+
+      // Client-side profile deletion is disabled
+      allow delete: if false;
+    }
+
+    // ===============================================================
+    // Default Deny-All Fallback
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
