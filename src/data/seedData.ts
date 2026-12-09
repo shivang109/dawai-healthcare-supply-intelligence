@@ -1,4 +1,4 @@
-import { DawaiAppState } from '../types/dawai';
+import type { DawaiAppState } from '../types/dawai.ts';
 
 export function addDaysISO(baseDate: Date, days: number): string {
   const d = new Date(baseDate);

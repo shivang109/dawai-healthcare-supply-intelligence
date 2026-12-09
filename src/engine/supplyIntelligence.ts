@@ -1,4 +1,4 @@
-import {
+import type {
   DataSufficiency,
   DawaiAppState,
   StockoutPrediction,
@@ -8,8 +8,8 @@ import {
   SystemAlert,
   RiskLevel,
   ForecastPoint,
-} from '../types/dawai';
-import { addDaysISO } from '../data/seedData';
+} from '../types/dawai.ts';
+import { addDaysISO } from '../data/seedData.ts';
 
 export interface NetworkIntelligence {
   predictions: StockoutPrediction[];

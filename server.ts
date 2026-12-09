@@ -18,8 +18,9 @@ import { createFirebaseAuthMiddleware } from './server/firebaseAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.basename(__dirname) === 'dist' ? path.resolve(__dirname, '..') : __dirname;
 
-const DATA_DIR = path.resolve(__dirname, '.dawai-data');
+const DATA_DIR = path.resolve(ROOT_DIR, '.dawai-data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 const FIREBASE_PROJECT_ID =
@@ -292,7 +293,7 @@ app.post('/api/ai/explain', requireFirebaseAuth, aiRateLimiter, async (req, res)
 
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
-  const isProd = process.env.NODE_ENV === 'production';
+  const isProd = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -302,9 +303,13 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = path.resolve(ROOT_DIR, 'dist');
     app.use(express.static(distPath));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
