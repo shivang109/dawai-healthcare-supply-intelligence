@@ -18,6 +18,7 @@ export type ModuleId =
 
 export type RiskLevel = 'Critical' | 'High' | 'Medium' | 'Low';
 export type DataSufficiency = 'sufficient' | 'limited' | 'insufficient';
+export type DemandTrend = 'Surging' | 'Stable' | 'Declining';
 
 export interface UserAccount {
   id: string;
@@ -107,6 +108,7 @@ export interface StockoutPrediction {
   predictedStockoutDate: string;
   supplierLeadTimeDays: number;
   riskLevel: RiskLevel;
+  demandTrend?: DemandTrend;
   confidencePercent: number;
   historyDaysCount: number;
   dataSufficiency: DataSufficiency;

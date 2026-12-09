@@ -317,6 +317,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, intel }) => {
             <div className="mt-0.5 text-[11px] text-[#718096]">
               {intel.kpis.criticalStockouts} critical,{' '}
               {intel.kpis.atRiskItems - intel.kpis.criticalStockouts} high
+              {intel.impact.mitigatedAtRiskCount > 0
+                ? ` · ${intel.impact.mitigatedAtRiskCount} covered by incoming stock`
+                : ''}
             </div>
           </div>
 
@@ -335,6 +338,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, intel }) => {
             </div>
             <div className="mt-0.5 text-[11px] text-[#718096]">
               {approvedTransfers.length} approved of {totalDecisions} reviewed
+              {intel.impact.unitsRedistributed > 0
+                ? ` · ${intel.impact.unitsRedistributed.toLocaleString()} units moved`
+                : ''}
             </div>
           </div>
 
@@ -345,6 +351,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, intel }) => {
             </div>
             <div className="mt-0.5 text-[11px] text-[#718096]">
               {intel.kpis.projectedWastageUnits} units flagged via FEFO
+              {intel.impact.expiryWastePreventedUnits > 0
+                ? ` · ${intel.impact.expiryWastePreventedUnits.toLocaleString()}u salvaged`
+                : ''}
             </div>
           </div>
         </div>

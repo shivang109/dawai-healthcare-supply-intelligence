@@ -222,6 +222,11 @@ export const PredictionsView: React.FC<PredictionsViewProps> = ({
                         : 'Limited History'}
                     </span>
                   )}
+                  {activePrediction.demandTrend === 'Surging' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[10px] font-semibold text-[#B91C1C]">
+                      Demand Surge
+                    </span>
+                  )}
                 </div>
                 <h3 className="mt-1 font-editorial text-xl sm:text-2xl text-[#171717]">
                   {activePrediction.medicineName}

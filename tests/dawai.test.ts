@@ -9,6 +9,17 @@ import {
   validateDawaiStatePayload,
 } from '../server/stateGuard.ts';
 import { resolveTrustedRole, verifyFirebaseIdToken } from '../server/firebaseAuth.ts';
+import { processAiChat } from '../server/geminiService.ts';
+import {
+  addBatchWorkflow,
+  addFacilityWorkflow,
+  addMedicineWorkflow,
+  approvePurchaseOrderWorkflow,
+  approveTransferWorkflow,
+  createPurchaseOrderWorkflow,
+  logConsumptionWorkflow,
+  receivePurchaseOrderWorkflow,
+} from '../src/engine/supplyWorkflows.ts';
 import type { DawaiAppState } from '../src/types/dawai.ts';
 
 function isoDaysFromNow(days: number): string {
@@ -431,5 +442,341 @@ test('Live server endpoints fail closed without auth and expose clean health tel
       body: method === 'POST' ? JSON.stringify({}) : undefined,
     });
     assert.equal(res.status, 401, `${endpoint} must return 401 without Bearer token`);
+  }
+});
+
+test('End-to-end shortage prevention workflow: facility setup, FEFO redistribution conservation, and procurement receipt', () => {
+  const adminActor = { name: 'Chief Supply Officer', role: 'Hospital Administrator' as const };
+  const pharmacyActor = { name: 'Ward Pharmacist', role: 'Pharmacy Manager' as const };
+
+  let state = createEmptyDawaiState();
+
+  const facARes = addFacilityWorkflow(
+    state,
+    {
+      name: 'Apex Tertiary Hub',
+      city: 'Mumbai',
+      region: 'West',
+      beds: 420,
+      type: 'Tertiary Hospital',
+      contactName: 'Dr. Rao',
+    },
+    adminActor
+  );
+  assert.equal(facARes.ok, true);
+  state = facARes.state;
+
+  const facBRes = addFacilityWorkflow(
+    state,
+    {
+      name: 'District Last-Mile Clinic',
+      city: 'Thane',
+      region: 'West',
+      beds: 55,
+      type: 'Community Clinic',
+      contactName: 'Nurse Iyer',
+    },
+    adminActor
+  );
+  assert.equal(facBRes.ok, true);
+  state = facBRes.state;
+
+  const facA = state.facilities[0];
+  const facB = state.facilities[1];
+
+  const medRes = addMedicineWorkflow(
+    state,
+    {
+      code: 'MED-Epi',
+      name: 'Epinephrine 1mg/mL',
+      category: 'Emergency',
+      unit: 'ampoules',
+      manufacturer: 'VitalCare',
+      unitCost: 18,
+      supplierName: 'EmergMed Ltd',
+      leadTimeDays: 6,
+      storageRequirement: '15–25°C Dark Storage',
+    },
+    adminActor
+  );
+  assert.equal(medRes.ok, true);
+  state = medRes.state;
+  const med = state.medicines[0];
+
+  // Add surplus near-expiry batch at Facility A and low batch at Facility B
+  const batchARes = addBatchWorkflow(
+    state,
+    {
+      facilityId: facA.id,
+      medicineId: med.id,
+      batchNumber: 'EPI-DONOR-01',
+      manufacturingDate: isoDaysFromNow(-80),
+      expiryDate: isoDaysFromNow(28),
+      quantity: 320,
+      minimumStockLevel: 40,
+    },
+    pharmacyActor
+  );
+  assert.equal(batchARes.ok, true);
+  state = batchARes.state;
+
+  const batchBRes = addBatchWorkflow(
+    state,
+    {
+      facilityId: facB.id,
+      medicineId: med.id,
+      batchNumber: 'EPI-CLINIC-01',
+      manufacturingDate: isoDaysFromNow(-40),
+      expiryDate: isoDaysFromNow(160),
+      quantity: 120,
+      minimumStockLevel: 50,
+    },
+    pharmacyActor
+  );
+  assert.equal(batchBRes.ok, true);
+  state = batchBRes.state;
+
+  // Record 4 days of dispensing at Facility B and light usage at Facility A
+  for (let d = 3; d >= 0; d -= 1) {
+    const logB = logConsumptionWorkflow(
+      state,
+      { facilityId: facB.id, medicineId: med.id, quantity: 25, date: isoDaysFromNow(-d) },
+      pharmacyActor
+    );
+    assert.equal(logB.ok, true);
+    state = logB.state;
+
+    const logA = logConsumptionWorkflow(
+      state,
+      { facilityId: facA.id, medicineId: med.id, quantity: 3, date: isoDaysFromNow(-d) },
+      pharmacyActor
+    );
+    assert.equal(logA.ok, true);
+    state = logA.state;
+  }
+
+  const totalStockBeforeTransfer = state.batches.reduce((sum, b) => sum + b.availableQuantity, 0);
+  const intelBefore = computeNetworkIntelligence(state);
+  const proposal = intelBefore.recommendedTransfers.find((t) => t.toFacilityId === facB.id);
+  assert.ok(proposal, 'AI engine should propose surplus-to-shortage redistribution');
+
+  // RBAC check: Pharmacy Manager cannot authorize transfers
+  const deniedTransfer = approveTransferWorkflow(
+    state,
+    proposal,
+    proposal.recommendedQuantity,
+    'Unauthorized pharmacy approval attempt',
+    pharmacyActor
+  );
+  assert.equal(deniedTransfer.ok, false);
+
+  const approveTransfer = approveTransferWorkflow(
+    state,
+    proposal,
+    proposal.recommendedQuantity,
+    'Approved urgent last-mile reallocation',
+    adminActor
+  );
+  assert.equal(approveTransfer.ok, true);
+  state = approveTransfer.state;
+
+  const totalStockAfterTransfer = state.batches.reduce((sum, b) => sum + b.availableQuantity, 0);
+  assert.equal(totalStockAfterTransfer, totalStockBeforeTransfer, 'Redistribution must conserve exact network stock');
+
+  const intelAfterTransfer = computeNetworkIntelligence(state);
+  assert.equal(intelAfterTransfer.impact.approvedTransfersCount, 1);
+  assert.equal(intelAfterTransfer.impact.unitsRedistributed, proposal.recommendedQuantity);
+  assert.equal(intelAfterTransfer.impact.expiryWastePreventedUnits, proposal.recommendedQuantity);
+
+  // Simulate another heavy burn so procurement recommendation triggers for Facility A/B or test PO lifecycle
+  const intelForPo = computeNetworkIntelligence(state);
+  const customRec = intelForPo.procurementRecommendations[0] ?? {
+    key: `${facB.id}-${med.id}`,
+    facilityId: facB.id,
+    facilityName: facB.name,
+    facilityShortName: facB.shortName,
+    medicineId: med.id,
+    medicineName: med.name,
+    supplierName: med.supplierName,
+    unit: med.unit,
+    currentStock: 50,
+    pendingIncoming: 0,
+    minimumStockLevel: 50,
+    avgDailyConsumption: 18,
+    forecast30DayDemand: 540,
+    reorderPoint: 160,
+    recommendedQuantity: 250,
+    suggestedReorderDate: isoDaysFromNow(0),
+    estimatedReplenishmentDate: isoDaysFromNow(med.leadTimeDays),
+    leadTimeDays: med.leadTimeDays,
+    unitCost: med.unitCost,
+    estimatedCost: 250 * med.unitCost,
+    priority: 'High' as const,
+    rationale: 'Lead-time safeguard test PO',
+  };
+
+  const poCreate = createPurchaseOrderWorkflow(state, customRec, pharmacyActor);
+  assert.equal(poCreate.ok, true);
+  state = poCreate.state;
+  const createdPo = state.purchaseOrders[0];
+
+  // Pharmacy Manager cannot approve PO
+  const deniedPoApprove = approvePurchaseOrderWorkflow(state, createdPo.id, pharmacyActor);
+  assert.equal(deniedPoApprove.ok, false);
+
+  const poApprove = approvePurchaseOrderWorkflow(state, createdPo.id, adminActor);
+  assert.equal(poApprove.ok, true);
+  state = poApprove.state;
+  assert.equal(state.purchaseOrders[0].status, 'Ordered');
+
+  const poReceive = receivePurchaseOrderWorkflow(state, createdPo.id, pharmacyActor);
+  assert.equal(poReceive.ok, true);
+  state = poReceive.state;
+  assert.equal(state.purchaseOrders[0].status, 'Received');
+  assert.ok(
+    state.batches.some((b) => b.facilityId === createdPo.facilityId && b.availableQuantity === createdPo.quantity),
+    'Receiving PO must credit a live inventory batch'
+  );
+});
+
+test('Sudden demand spike raises burn velocity early and flags demandTrend as Surging', () => {
+  const base = buildMultiFacilityFixture();
+  // Replace fac-2 Insulin consumption with 10 stable baseline days (4/d) + 3-day surge (28/d)
+  const steadyAndSpike = [
+    ...Array.from({ length: 10 }, (_, i) => ({
+      id: `cons-base-${i}`,
+      facilityId: 'fac-2',
+      medicineId: 'med-ins',
+      date: isoDaysFromNow(-(13 - i)),
+      quantityConsumed: 4,
+    })),
+    {
+      id: 'cons-spike-1',
+      facilityId: 'fac-2',
+      medicineId: 'med-ins',
+      date: isoDaysFromNow(-2),
+      quantityConsumed: 28,
+    },
+    {
+      id: 'cons-spike-2',
+      facilityId: 'fac-2',
+      medicineId: 'med-ins',
+      date: isoDaysFromNow(-1),
+      quantityConsumed: 28,
+    },
+    {
+      id: 'cons-spike-3',
+      facilityId: 'fac-2',
+      medicineId: 'med-ins',
+      date: isoDaysFromNow(0),
+      quantityConsumed: 28,
+    },
+  ];
+
+  const spikedState: DawaiAppState = {
+    ...base,
+    consumption: steadyAndSpike,
+  };
+
+  const intel = computeNetworkIntelligence(spikedState);
+  const pred = intel.predictions.find((p) => p.facilityId === 'fac-2' && p.medicineId === 'med-ins');
+  assert.ok(pred);
+  assert.equal(pred.demandTrend, 'Surging');
+  // Baseline 14-day mean = (40 + 84) / 14 = 8.86/d; surge-weighted velocity is much higher (~18.4/d)
+  assert.ok(pred.avgDailyConsumption > 14, `Expected spike-weighted burn rate > 14, got ${pred.avgDailyConsumption}`);
+  assert.equal(pred.riskLevel, 'Critical');
+});
+
+test('Expired batches are excluded from FEFO dispensing and redistribution approval', () => {
+  const state = buildMultiFacilityFixture();
+  const expiredState: DawaiAppState = {
+    ...state,
+    batches: [
+      ...state.batches,
+      {
+        id: 'b-expired-1',
+        batchNumber: 'EXP-OLD-99',
+        facilityId: 'fac-2',
+        medicineId: 'med-amx',
+        manufacturingDate: isoDaysFromNow(-400),
+        expiryDate: isoDaysFromNow(-5),
+        availableQuantity: 500,
+        reservedQuantity: 0,
+        minimumStockLevel: 20,
+      },
+    ],
+  };
+
+  const actor = { name: 'Auditor', role: 'Hospital Administrator' as const };
+  // Facility 2 has 0 valid Amoxicillin and 500 expired -> dispensing 10 packs must fail safely
+  const dispenseResult = logConsumptionWorkflow(
+    expiredState,
+    { facilityId: 'fac-2', medicineId: 'med-amx', quantity: 10 },
+    actor
+  );
+  assert.equal(dispenseResult.ok, false);
+  assert.ok(dispenseResult.message.includes('only 0 valid unexpired'));
+
+  // Transfer from Facility 2 using only expired stock must fail safely
+  const invalidProposal = {
+    id: 'tr-exp-check',
+    medicineId: 'med-amx',
+    medicineName: 'Amoxicillin 500mg',
+    unit: 'packs',
+    fromFacilityId: 'fac-2',
+    fromFacilityName: 'Rural Health Center',
+    fromFacilityShortName: 'Facility B · Satara',
+    toFacilityId: 'fac-1',
+    toFacilityName: 'Central General Hospital',
+    toFacilityShortName: 'Facility A · Pune',
+    batchId: 'b-expired-1',
+    batchNumber: 'EXP-OLD-99',
+    batchExpiryDate: isoDaysFromNow(-5),
+    batchShelfLifeDays: 0,
+    recommendedQuantity: 20,
+    fromCurrentStock: 500,
+    fromSafetyStock: 20,
+    fromPostTransferStock: 480,
+    toCurrentStock: 100,
+    toAvgDailyConsumption: 10,
+    toDaysRemainingBefore: 5,
+    toDaysRemainingAfter: 9,
+    transitHours: 2.5,
+    priority: 'High' as const,
+    reason: 'Expired check',
+    assumptions: ['Expired batch validation test'],
+    status: 'Pending' as const,
+    createdAt: new Date().toISOString(),
+    avoidsExpiryWastage: false,
+  };
+  const transferResult = approveTransferWorkflow(expiredState, invalidProposal, 20, 'Check', actor);
+  assert.equal(transferResult.ok, false);
+  assert.ok(transferResult.message.includes('unexpired'));
+});
+
+test('processAiChat gracefully handles malformed state, empty messages, and honest offline fallback', async () => {
+  const previousKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = '';
+  try {
+    const result = await processAiChat({
+      rawState: { invalid: true, facilities: 'bad-type' },
+      userRole: 'Pharmacy Manager',
+      restrictedFacilityId: null,
+      selectedFacilityFilter: 'all',
+      messages: [],
+    });
+    assert.equal(result.mode, 'local-intelligence-engine');
+    assert.equal(result.geminiConfigured, false);
+    assert.equal(result.fallbackReason, 'not_configured');
+    assert.equal(result.dataStatus.isEmpty, true);
+    assert.ok(result.reply.includes('Transparency Notice'));
+    assert.ok(result.reply.includes('DAWAI Live Network Engine'));
+    assert.ok(!result.reply.includes('AIza'));
+  } finally {
+    if (previousKey === undefined) {
+      delete process.env.GEMINI_API_KEY;
+    } else {
+      process.env.GEMINI_API_KEY = previousKey;
+    }
   }
 });

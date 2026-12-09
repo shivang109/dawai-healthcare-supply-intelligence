@@ -1,15 +1,28 @@
 import type {
   DataSufficiency,
   DawaiAppState,
-  StockoutPrediction,
+  DemandTrend,
   ExpiryRiskItem,
-  TransferProposal,
-  ProcurementRecommendation,
-  SystemAlert,
-  RiskLevel,
   ForecastPoint,
+  HealthcareFacility,
+  Medicine,
+  MedicineBatch,
+  ProcurementRecommendation,
+  PurchaseOrder,
+  RiskLevel,
+  StockoutPrediction,
+  SystemAlert,
+  TransferProposal,
 } from '../types/dawai.ts';
 import { addDaysISO } from '../data/seedData.ts';
+
+export interface OperationalImpactSummary {
+  approvedTransfersCount: number;
+  unitsRedistributed: number;
+  expiryWastePreventedUnits: number;
+  mitigatedAtRiskCount: number;
+  unmitigatedAtRiskCount: number;
+}
 
 export interface NetworkIntelligence {
   predictions: StockoutPrediction[];
@@ -17,6 +30,7 @@ export interface NetworkIntelligence {
   recommendedTransfers: TransferProposal[];
   procurementRecommendations: ProcurementRecommendation[];
   alerts: SystemAlert[];
+  impact: OperationalImpactSummary;
   kpis: {
     totalFacilities: number;
     totalMedicines: number;
@@ -35,9 +49,24 @@ export interface NetworkIntelligence {
   };
 }
 
+interface IndexedNetworkMaps {
+  facilityMap: Map<string, HealthcareFacility>;
+  medicineMap: Map<string, Medicine>;
+  batchGroups: Map<string, MedicineBatch[]>;
+  consGroups: Map<string, Array<{ date: string; quantityConsumed: number }>>;
+  pendingTransferQty: Map<string, number>;
+  pendingPOQty: Map<string, number>;
+  orderedPOsByKey: Map<string, PurchaseOrder[]>;
+  activePOKeys: Set<string>;
+}
+
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
-function daysBetweenStartMs(startOfDayMs: number, toISODate: string, cache?: Map<string, number>): number {
+function daysBetweenStartMs(
+  startOfDayMs: number,
+  toISODate: string,
+  cache?: Map<string, number>
+): number {
   const cached = cache?.get(toISODate);
   if (cached !== undefined) return cached;
   const target = new Date(`${toISODate}T00:00:00`);
@@ -76,30 +105,61 @@ function calcConfidencePercent(values: number[]): {
   const cv = Math.sqrt(variance) / mean;
   const rawConf = Math.round(Math.max(66, Math.min(96, 97 - cv * 48)));
   if (values.length < 7) {
-    return {
-      confidencePercent: Math.min(74, rawConf),
-      dataSufficiency: 'limited',
-    };
+    return { confidencePercent: Math.min(74, rawConf), dataSufficiency: 'limited' };
   }
   return { confidencePercent: rawConf, dataSufficiency: 'sufficient' };
 }
 
-function classifyRisk(daysRemaining: number, leadTimeDays: number, currentStock: number, minStock: number): RiskLevel {
+function analyzeDemandVelocity(values: number[]): {
+  avgDaily: number;
+  expSmoothed: number;
+  effectiveDaily: number;
+  demandTrend: DemandTrend;
+} {
+  if (values.length === 0) {
+    return { avgDaily: 0, expSmoothed: 0, effectiveDaily: 0, demandTrend: 'Stable' };
+  }
+  const avgDaily = Number((values.reduce((a, b) => a + b, 0) / values.length).toFixed(2));
+  const expSmoothed = Number(calcExponentialSmoothing(values, 0.3).toFixed(2));
+
+  let demandTrend: DemandTrend = 'Stable';
+  let effectiveDaily = Number((avgDaily * 0.7 + expSmoothed * 0.3).toFixed(2));
+
+  // Detect recent 3-day demand surges against earlier baseline so sudden spikes trigger early warnings
+  if (values.length >= 6) {
+    const recent3 = values.slice(-3);
+    const earlier = values.slice(0, -3);
+    const recentAvg = recent3.reduce((a, b) => a + b, 0) / recent3.length;
+    const earlierAvg = earlier.reduce((a, b) => a + b, 0) / earlier.length;
+    if (earlierAvg > 0 && recentAvg >= earlierAvg * 1.45) {
+      demandTrend = 'Surging';
+      // Weight surge velocity higher (50/50) so predicted stockout reflects accelerating consumption
+      effectiveDaily = Number(Math.max(effectiveDaily, (effectiveDaily + recentAvg) / 2).toFixed(2));
+    } else if (earlierAvg > 0 && recentAvg <= earlierAvg * 0.65) {
+      demandTrend = 'Declining';
+    }
+  }
+
+  return { avgDaily, expSmoothed, effectiveDaily, demandTrend };
+}
+
+function classifyRisk(
+  daysRemaining: number,
+  leadTimeDays: number,
+  currentStock: number,
+  minStock: number
+): RiskLevel {
   if (currentStock <= 0 || daysRemaining <= Math.max(4.5, leadTimeDays * 0.75)) return 'Critical';
   if (daysRemaining <= leadTimeDays + 3 || currentStock < minStock) return 'High';
   if (daysRemaining <= leadTimeDays + 10) return 'Medium';
   return 'Low';
 }
 
-export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelligence {
-  const today = new Date();
-  const todayStartMs = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-  const daysCache = new Map<string, number>();
+function buildIndexedLookupMaps(state: DawaiAppState): IndexedNetworkMaps {
   const facilityMap = new Map(state.facilities.map((f) => [f.id, f]));
   const medicineMap = new Map(state.medicines.map((m) => [m.id, m]));
 
-  // Group batches by facility+medicine
-  const batchGroups = new Map<string, typeof state.batches>();
+  const batchGroups = new Map<string, MedicineBatch[]>();
   for (const b of state.batches) {
     const key = `${b.facilityId}::${b.medicineId}`;
     const arr = batchGroups.get(key) ?? [];
@@ -107,8 +167,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
     batchGroups.set(key, arr);
   }
 
-  // Group & aggregate consumption by facility+medicine per calendar day so multiple
-  // same-day dispensing logs sum cleanly instead of diluting daily averages.
+  // Aggregate consumption by facility+medicine per calendar day so multiple same-day logs sum accurately
   const consByKeyDate = new Map<string, Map<string, number>>();
   for (const c of state.consumption) {
     const key = `${c.facilityId}::${c.medicineId}`;
@@ -127,7 +186,6 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
     consGroups.set(key, dailyRows);
   }
 
-  // Pending incoming approved transfers & indexed purchase orders
   const pendingTransferQty = new Map<string, number>();
   for (const t of state.transfers) {
     if (t.status === 'Pending') {
@@ -137,7 +195,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
   }
 
   const pendingPOQty = new Map<string, number>();
-  const orderedPOsByKey = new Map<string, typeof state.purchaseOrders>();
+  const orderedPOsByKey = new Map<string, PurchaseOrder[]>();
   const activePOKeys = new Set<string>();
   for (const po of state.purchaseOrders) {
     if (po.status === 'Ordered' || po.status === 'Pending Approval') {
@@ -152,24 +210,41 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
     }
   }
 
-  // 1. PREDICTIVE STOCKOUT INTELLIGENCE
+  return {
+    facilityMap,
+    medicineMap,
+    batchGroups,
+    consGroups,
+    pendingTransferQty,
+    pendingPOQty,
+    orderedPOsByKey,
+    activePOKeys,
+  };
+}
+
+function buildStockoutPredictions(
+  state: DawaiAppState,
+  maps: IndexedNetworkMaps,
+  today: Date,
+  todayStartMs: number,
+  daysCache: Map<string, number>
+): { predictions: StockoutPrediction[]; totalUnitsInNetwork: number } {
   const predictions: StockoutPrediction[] = [];
   let totalUnitsInNetwork = 0;
 
   for (const fac of state.facilities) {
     for (const med of state.medicines) {
       const key = `${fac.id}::${med.id}`;
-      const rawBatches = batchGroups.get(key) ?? [];
-      const hist = consGroups.get(key) ?? [];
+      const rawBatches = maps.batchGroups.get(key) ?? [];
+      const hist = maps.consGroups.get(key) ?? [];
 
-      // Skip facility-medicine pairs with zero recorded batches and zero consumption history
-      if (rawBatches.length === 0 && hist.length === 0) {
-        continue;
-      }
+      if (rawBatches.length === 0 && hist.length === 0) continue;
 
-      const batches = rawBatches.filter((b) => daysBetweenStartMs(todayStartMs, b.expiryDate, daysCache) > 0);
-      const currentStock = batches.reduce((s, b) => s + b.availableQuantity, 0);
-      const reservedStock = batches.reduce((s, b) => s + b.reservedQuantity, 0);
+      const validBatches = rawBatches.filter(
+        (b) => daysBetweenStartMs(todayStartMs, b.expiryDate, daysCache) > 0
+      );
+      const currentStock = validBatches.reduce((s, b) => s + b.availableQuantity, 0);
+      const reservedStock = validBatches.reduce((s, b) => s + b.reservedQuantity, 0);
       totalUnitsInNetwork += currentStock;
 
       const minimumStockLevel =
@@ -179,19 +254,11 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
       const values = recent14.map((r) => r.quantityConsumed);
       const historyDaysCount = values.length;
       const hasSufficientForecastData = historyDaysCount >= 3;
-      const avgDaily =
-        historyDaysCount > 0
-          ? Number((values.reduce((a, b) => a + b, 0) / historyDaysCount).toFixed(2))
-          : 0;
-      const expSmoothed =
-        historyDaysCount > 0
-          ? Number(calcExponentialSmoothing(values, 0.3).toFixed(2))
-          : 0;
 
-      // Require >= 3 days of consumption history before projecting stockout timelines
-      const effectiveDaily = hasSufficientForecastData
-        ? Number((avgDaily * 0.7 + expSmoothed * 0.3).toFixed(2))
-        : 0;
+      const { avgDaily, expSmoothed, effectiveDaily: rawEffective, demandTrend } =
+        analyzeDemandVelocity(values);
+      const effectiveDaily = hasSufficientForecastData ? rawEffective : 0;
+
       const daysRemaining =
         hasSufficientForecastData && effectiveDaily > 0
           ? Number((currentStock / effectiveDaily).toFixed(1))
@@ -202,11 +269,10 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
         ? 'No depletion trend'
         : addDaysISO(today, Math.floor(daysRemaining));
 
-      const pendingIncomingTransfers = pendingTransferQty.get(key) ?? 0;
-      const pendingPurchaseOrders = pendingPOQty.get(key) ?? 0;
+      const pendingIncomingTransfers = maps.pendingTransferQty.get(key) ?? 0;
+      const pendingPurchaseOrders = maps.pendingPOQty.get(key) ?? 0;
+      const keyOrderedPOs = maps.orderedPOsByKey.get(key) ?? [];
 
-      // Expected Ordered POs arriving on or before raw stockout date extend effective runway
-      const keyOrderedPOs = orderedPOsByKey.get(key) ?? [];
       const incomingBeforeStockout = hasSufficientForecastData
         ? keyOrderedPOs
             .filter((po) => daysRemaining >= 999 || po.expectedDeliveryDate <= predictedStockoutDate)
@@ -228,7 +294,9 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
       const { confidencePercent, dataSufficiency } = calcConfidencePercent(values);
 
       let recommendedAction = 'Maintain standard monitoring';
-      if (!hasSufficientForecastData && currentStock < minimumStockLevel) {
+      if (!hasSufficientForecastData && currentStock <= 0) {
+        recommendedAction = 'Zero valid shelf stock — replenish immediately or verify incoming deliveries';
+      } else if (!hasSufficientForecastData && currentStock < minimumStockLevel) {
         recommendedAction =
           'Insufficient consumption history; stock is below safety minimum—replenish or record dispensing';
       } else if (!hasSufficientForecastData) {
@@ -249,25 +317,31 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
         incomingBeforeStockout > 0 || pendingIncomingTransfers > 0
           ? ` Incoming pipeline: +${incomingBeforeStockout} ${med.unit} ordered PO arriving before stockout (adjusted runway: ${adjustedDaysRemaining}d) and +${pendingIncomingTransfers} ${med.unit} in pending transfers.`
           : '';
+      const surgeNote =
+        demandTrend === 'Surging'
+          ? ' Sudden recent 3-day demand surge detected—burn rate weighted upward for early shortage prevention.'
+          : '';
 
       const explanation = !hasSufficientForecastData
         ? `${fac.name} holds ${currentStock} ${med.unit} of ${med.name} (safety min: ${minimumStockLevel} ${med.unit}) with ${historyDaysCount} day(s) of recorded consumption. Insufficient historical data to project a reliable stockout date.`
         : riskLevel === 'Critical' || riskLevel === 'High'
-        ? `${fac.name} holds ${currentStock} ${med.unit} of ${med.name} against a minimum safety threshold of ${minimumStockLevel} ${med.unit}. At ${effectiveDaily} ${med.unit}/day blended consumption, stock will deplete in ${daysRemaining} days (${predictedStockoutDate}), which is shorter than or near the ${med.leadTimeDays}-day supplier lead time.${incomingNote}`
-        : `${fac.name} holds ${currentStock} ${med.unit} of ${med.name}, providing approximately ${daysRemaining} days of coverage at ${effectiveDaily} ${med.unit}/day.${incomingNote}`;
+        ? `${fac.name} holds ${currentStock} ${med.unit} of ${med.name} against a minimum safety threshold of ${minimumStockLevel} ${med.unit}. At ${effectiveDaily} ${med.unit}/day blended consumption, stock will deplete in ${daysRemaining} days (${predictedStockoutDate}), which is shorter than or near the ${med.leadTimeDays}-day supplier lead time.${surgeNote}${incomingNote}`
+        : `${fac.name} holds ${currentStock} ${med.unit} of ${med.name}, providing approximately ${daysRemaining} days of coverage at ${effectiveDaily} ${med.unit}/day.${surgeNote}${incomingNote}`;
 
       const assumptions = hasSufficientForecastData
         ? [
             `14-day moving average (${avgDaily} ${med.unit}/day across ${historyDaysCount} logged days) blended 70/30 with exponential smoothing (${expSmoothed} ${med.unit}/day).`,
             `Supplier replenishment lead time for ${med.supplierName}: ${med.leadTimeDays} days.`,
             `Minimum safety stock threshold: ${minimumStockLevel} ${med.unit} (${reservedStock} ${med.unit} reserved separately).`,
+            ...(demandTrend === 'Surging'
+              ? ['Demand trend: Surging (>45% spike in recent 3 days vs. baseline) — effective burn adjusted upward.']
+              : []),
           ]
         : [
             `Insufficient historical consumption data (${historyDaysCount} of 3 minimum days recorded).`,
             `Minimum safety stock threshold: ${minimumStockLevel} ${med.unit}; supplier lead time: ${med.leadTimeDays} days.`,
           ];
 
-      // Build 14-day historical + 14-day projected series for interactive forecast chart
       const forecastSeries: ForecastPoint[] = [];
       recent14.forEach((r) => {
         forecastSeries.push({
@@ -280,18 +354,15 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
         const dStr = addDaysISO(today, day);
         let arrivedPOQty = 0;
         for (const po of keyOrderedPOs) {
-          if (po.expectedDeliveryDate <= dStr) {
-            arrivedPOQty += po.quantity;
-          }
+          if (po.expectedDeliveryDate <= dStr) arrivedPOQty += po.quantity;
         }
-        const projected = Math.max(
-          0,
-          Number((currentStock + arrivedPOQty - effectiveDaily * day).toFixed(1))
-        );
         forecastSeries.push({
           date: dStr,
           label: day === 0 ? 'Today' : `+${day}d`,
-          projectedStock: projected,
+          projectedStock: Math.max(
+            0,
+            Number((currentStock + arrivedPOQty - effectiveDaily * day).toFixed(1))
+          ),
           safetyStock: minimumStockLevel,
         });
       }
@@ -319,6 +390,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
         predictedStockoutDate,
         supplierLeadTimeDays: med.leadTimeDays,
         riskLevel,
+        demandTrend,
         confidencePercent,
         historyDaysCount,
         dataSufficiency,
@@ -331,18 +403,24 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
   }
 
   const riskOrder: Record<RiskLevel, number> = { Critical: 0, High: 1, Medium: 2, Low: 3 };
-  predictions.sort((a, b) => {
-    if (riskOrder[a.riskLevel] !== riskOrder[b.riskLevel]) {
-      return riskOrder[a.riskLevel] - riskOrder[b.riskLevel];
-    }
-    return a.daysRemaining - b.daysRemaining;
-  });
+  predictions.sort(
+    (a, b) => riskOrder[a.riskLevel] - riskOrder[b.riskLevel] || a.daysRemaining - b.daysRemaining
+  );
 
-  const predictionMap = new Map(predictions.map((p) => [p.key, p]));
+  return { predictions, totalUnitsInNetwork };
+}
 
-  // 2. MEDICINE EXPIRY INTELLIGENCE (FEFO)
+function buildExpiryIntelligence(
+  state: DawaiAppState,
+  maps: IndexedNetworkMaps,
+  predictions: StockoutPrediction[],
+  predictionMap: Map<string, StockoutPrediction>,
+  todayStartMs: number,
+  daysCache: Map<string, number>
+): ExpiryRiskItem[] {
   const expiryRisks: ExpiryRiskItem[] = [];
-  const batchesByFacilityMed = new Map<string, typeof state.batches>();
+  const batchesByFacilityMed = new Map<string, MedicineBatch[]>();
+
   for (const b of state.batches) {
     if (b.availableQuantity <= 0) continue;
     const key = `${b.facilityId}::${b.medicineId}`;
@@ -352,14 +430,13 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
   }
 
   for (const [key, list] of batchesByFacilityMed.entries()) {
-    // Sort FEFO (earliest expiry first)
     list.sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
     const pred = predictionMap.get(key);
     const avgDaily = pred?.avgDailyConsumption ?? 1.0;
 
     list.forEach((b, idx) => {
-      const fac = facilityMap.get(b.facilityId);
-      const med = medicineMap.get(b.medicineId);
+      const fac = maps.facilityMap.get(b.facilityId);
+      const med = maps.medicineMap.get(b.medicineId);
       if (!fac || !med) return;
 
       const remainingShelfLifeDays = daysBetweenStartMs(todayStartMs, b.expiryDate, daysCache);
@@ -373,7 +450,11 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
       const projectedWastageCost = Number((projectedWastageUnits * med.unitCost).toFixed(2));
 
       let severity: RiskLevel = 'Low';
-      if (isExpired || remainingShelfLifeDays <= 25 || (remainingShelfLifeDays <= 45 && projectedWastageUnits > 10)) {
+      if (
+        isExpired ||
+        remainingShelfLifeDays <= 25 ||
+        (remainingShelfLifeDays <= 45 && projectedWastageUnits > 10)
+      ) {
         severity = 'Critical';
       } else if (remainingShelfLifeDays <= 60 || projectedWastageUnits > 0) {
         severity = 'High';
@@ -381,7 +462,6 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
         severity = 'Medium';
       }
 
-      // Find potential receiving facility with higher consumption or lower coverage
       let candidateFacId: string | null = null;
       let candidateFacName: string | null = null;
       if (!isExpired && (projectedWastageUnits > 0 || remainingShelfLifeDays <= 45)) {
@@ -438,16 +518,23 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
   }
 
   expiryRisks.sort((a, b) => a.remainingShelfLifeDays - b.remainingShelfLifeDays);
+  return expiryRisks;
+}
 
-  // 3. SMART RESOURCE REDISTRIBUTION MATCHING ENGINE
-  // Track already-existing pending proposals so we don't duplicate them
+function buildRedistributionProposals(
+  state: DawaiAppState,
+  maps: IndexedNetworkMaps,
+  predictions: StockoutPrediction[],
+  today: Date,
+  todayStartMs: number,
+  daysCache: Map<string, number>
+): { recommendedTransfers: TransferProposal[]; availableSurplusUnits: number } {
   const existingPendingKeys = new Set(
     state.transfers
       .filter((t) => t.status === 'Pending')
       .map((t) => `${t.fromFacilityId}::${t.toFacilityId}::${t.medicineId}`)
   );
 
-  // Calculate available surplus across all facilities (strictly above safety stock + 12 days buffer)
   let availableSurplusUnits = 0;
   const surplusByMedicine = new Map<
     string,
@@ -455,7 +542,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
       facilityId: string;
       pred: StockoutPrediction;
       surplusUnits: number;
-      fefoBatch: (typeof state.batches)[number];
+      fefoBatch: MedicineBatch;
       fefoShelfLife: number;
     }>
   >();
@@ -468,9 +555,12 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
     const surplus = Math.max(0, pred.currentStock - bufferNeeded);
     if (surplus >= 6) {
       availableSurplusUnits += surplus;
-      // Pick the best valid FEFO batch at this supplying facility (must have >= 12 days shelf life)
-      const facBatches = (batchGroups.get(pred.key) ?? [])
-        .filter((b) => b.availableQuantity > 0 && daysBetweenStartMs(todayStartMs, b.expiryDate, daysCache) >= 12)
+      const facBatches = (maps.batchGroups.get(pred.key) ?? [])
+        .filter(
+          (b) =>
+            b.availableQuantity > 0 &&
+            daysBetweenStartMs(todayStartMs, b.expiryDate, daysCache) >= 12
+        )
         .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
       if (facBatches.length > 0) {
         const fefoBatch = facBatches[0];
@@ -497,25 +587,24 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
   );
 
   for (const target of shortageTargets) {
-    const med = medicineMap.get(target.medicineId);
-    const toFac = facilityMap.get(target.facilityId);
+    const med = maps.medicineMap.get(target.medicineId);
+    const toFac = maps.facilityMap.get(target.facilityId);
     if (!med || !toFac) continue;
 
     const candidates = (surplusByMedicine.get(target.medicineId) ?? [])
       .filter((c) => c.facilityId !== target.facilityId)
       .sort((a, b) => {
-        // Prioritize batches approaching expiry (FEFO wastage prevention) AND shorter transit times
         const aExpiringBonus = a.fefoShelfLife <= 45 ? -100 : 0;
         const bExpiringBonus = b.fefoShelfLife <= 45 ? -100 : 0;
-        const aTransit = facilityMap.get(a.facilityId)?.transitHoursTo[target.facilityId] ?? 4;
-        const bTransit = facilityMap.get(b.facilityId)?.transitHoursTo[target.facilityId] ?? 4;
+        const aTransit = maps.facilityMap.get(a.facilityId)?.transitHoursTo[target.facilityId] ?? 4;
+        const bTransit = maps.facilityMap.get(b.facilityId)?.transitHoursTo[target.facilityId] ?? 4;
         return aExpiringBonus + aTransit - (bExpiringBonus + bTransit);
       });
 
     if (candidates.length === 0) continue;
 
     const best = candidates[0];
-    const fromFac = facilityMap.get(best.facilityId);
+    const fromFac = maps.facilityMap.get(best.facilityId);
     if (!fromFac) continue;
 
     const dedupKey = `${fromFac.id}::${toFac.id}::${med.id}`;
@@ -530,7 +619,6 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
     const remainingSurplus = best.surplusUnits - alreadyAllocated;
     if (remainingSurplus < 5) continue;
 
-    // Target bringing receiving facility to ~20 days coverage (or at least safety stock + 14 days)
     const transitHours = fromFac.transitHoursTo[toFac.id] ?? 2.5;
     const transitDays = Math.ceil(transitHours / 24);
     const usableDaysForReceiver = Math.max(0, best.fefoShelfLife - transitDays - 2);
@@ -545,17 +633,14 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
       10,
       Math.ceil(Math.max(0.5, target.avgDailyConsumption) * 20 - target.currentStock)
     );
-    // Cap at remaining safe surplus, FEFO batch quantity, donor safety floor, and receiver's consumable window
     const maxSafeTransfer = Math.min(
       remainingSurplus,
       best.fefoBatch.availableQuantity,
       best.pred.currentStock - best.pred.minimumStockLevel,
       receiverConsumableBeforeExpiry
     );
-    const recommendedQty = Math.min(desiredAddition, maxSafeTransfer);
-    if (recommendedQty < 5) continue;
-
-    const finalQty = recommendedQty;
+    const finalQty = Math.min(desiredAddition, maxSafeTransfer);
+    if (finalQty < 5) continue;
 
     consumedSurplusTracker.set(`${fromFac.id}::${med.id}`, alreadyAllocated + finalQty);
 
@@ -595,7 +680,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
         `Supplying facility retains ${best.pred.currentStock - finalQty} ${med.unit} (minimum safety stock: ${best.pred.minimumStockLevel} ${med.unit}).`,
         `FEFO batch ${best.fefoBatch.batchNumber} expires ${best.fefoBatch.expiryDate} (${best.fefoShelfLife} days remaining — sufficient for ${toFac.shortName} consumption).`,
         `Estimated road transfer duration: ${transitHours} hours (${med.storageRequirement}).`,
-        `Manual administrator approval required before stock is reassigned.`,
+        'Manual administrator approval required before stock is reassigned.',
       ],
       status: 'Pending',
       createdAt: today.toISOString(),
@@ -603,16 +688,23 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
     });
   }
 
-  // Merge user-created pending transfers with fresh AI proposals (without mutating state)
   const pendingManualTransfers = state.transfers.filter((t) => t.status === 'Pending');
-  const recommendedTransfers = [...pendingManualTransfers, ...generatedProposals];
+  return {
+    recommendedTransfers: [...pendingManualTransfers, ...generatedProposals],
+    availableSurplusUnits,
+  };
+}
 
-  // 4. INTELLIGENT PROCUREMENT PLANNING ENGINE
-  const procurementRecommendations: ProcurementRecommendation[] = [];
+function buildProcurementRecommendations(
+  maps: IndexedNetworkMaps,
+  predictions: StockoutPrediction[],
+  today: Date
+): ProcurementRecommendation[] {
+  const recs: ProcurementRecommendation[] = [];
 
   for (const pred of predictions) {
     if (pred.dataSufficiency === 'insufficient' || pred.avgDailyConsumption <= 0) continue;
-    const med = medicineMap.get(pred.medicineId);
+    const med = maps.medicineMap.get(pred.medicineId);
     if (!med) continue;
 
     const pendingIncoming = pred.pendingIncomingTransfers + pred.pendingPurchaseOrders;
@@ -643,7 +735,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
           ? 'High'
           : 'Medium';
 
-      procurementRecommendations.push({
+      recs.push({
         key: pred.key,
         facilityId: pred.facilityId,
         facilityName: pred.facilityName,
@@ -671,10 +763,21 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
   }
 
   const prioRank = { Critical: 0, High: 1, Medium: 2 };
-  procurementRecommendations.sort((a, b) => prioRank[a.priority] - prioRank[b.priority]);
+  recs.sort((a, b) => prioRank[a.priority] - prioRank[b.priority]);
+  return recs;
+}
 
-  // 5. ALERTS & NOTIFICATIONS
+function buildOperationalAlerts(
+  state: DawaiAppState,
+  maps: IndexedNetworkMaps,
+  predictions: StockoutPrediction[],
+  expiryRisks: ExpiryRiskItem[],
+  recommendedTransfers: TransferProposal[],
+  procurementRecommendations: ProcurementRecommendation[],
+  today: Date
+): SystemAlert[] {
   const alerts: SystemAlert[] = [];
+  const isoNow = today.toISOString();
 
   for (const p of predictions) {
     if (p.riskLevel === 'Critical') {
@@ -687,7 +790,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
         facilityName: p.facilityName,
         medicineName: p.medicineName,
         targetModule: 'predictions',
-        createdAt: today.toISOString(),
+        createdAt: isoNow,
       });
     } else if (p.riskLevel === 'High') {
       alerts.push({
@@ -699,7 +802,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
         facilityName: p.facilityName,
         medicineName: p.medicineName,
         targetModule: 'inventory',
-        createdAt: today.toISOString(),
+        createdAt: isoNow,
       });
     }
   }
@@ -715,7 +818,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
         facilityName: e.facilityName,
         medicineName: e.medicineName,
         targetModule: 'expiry',
-        createdAt: today.toISOString(),
+        createdAt: isoNow,
       });
     }
   }
@@ -751,22 +854,107 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
   }
 
   for (const rec of procurementRecommendations) {
-    if (rec.priority === 'Critical' || rec.priority === 'High') {
-      if (!activePOKeys.has(rec.key)) {
-        alerts.push({
-          id: `alrt-proc-${rec.key}`,
-          type: 'Procurement',
-          severity: rec.priority,
-          title: `Procurement reminder: ${rec.medicineName}`,
-          description: `${rec.facilityShortName} needs ${rec.recommendedQuantity} ${rec.unit} ordered by ${rec.suggestedReorderDate} (${rec.leadTimeDays}d supplier lead time).`,
-          facilityName: rec.facilityName,
-          medicineName: rec.medicineName,
-          targetModule: 'procurement',
-          createdAt: today.toISOString(),
-        });
-      }
+    if ((rec.priority === 'Critical' || rec.priority === 'High') && !maps.activePOKeys.has(rec.key)) {
+      alerts.push({
+        id: `alrt-proc-${rec.key}`,
+        type: 'Procurement',
+        severity: rec.priority,
+        title: `Procurement reminder: ${rec.medicineName}`,
+        description: `${rec.facilityShortName} needs ${rec.recommendedQuantity} ${rec.unit} ordered by ${rec.suggestedReorderDate} (${rec.leadTimeDays}d supplier lead time).`,
+        facilityName: rec.facilityName,
+        medicineName: rec.medicineName,
+        targetModule: 'procurement',
+        createdAt: isoNow,
+      });
     }
   }
+
+  return alerts;
+}
+
+function computeImpactMetrics(
+  state: DawaiAppState,
+  predictions: StockoutPrediction[],
+  recommendedTransfers: TransferProposal[],
+  activePOKeys: Set<string>
+): OperationalImpactSummary {
+  const approvedTransfers = state.transfers.filter((t) => t.status === 'Approved');
+  const unitsRedistributed = approvedTransfers.reduce((s, t) => s + t.recommendedQuantity, 0);
+  const expiryWastePreventedUnits = approvedTransfers
+    .filter((t) => t.avoidsExpiryWastage)
+    .reduce((s, t) => s + t.recommendedQuantity, 0);
+
+  const pendingTransferTargetKeys = new Set(
+    recommendedTransfers.map((t) => `${t.toFacilityId}::${t.medicineId}`)
+  );
+
+  let mitigatedAtRiskCount = 0;
+  let unmitigatedAtRiskCount = 0;
+  for (const p of predictions) {
+    if (p.riskLevel !== 'Critical' && p.riskLevel !== 'High') continue;
+    if (pendingTransferTargetKeys.has(p.key) || activePOKeys.has(p.key)) {
+      mitigatedAtRiskCount += 1;
+    } else {
+      unmitigatedAtRiskCount += 1;
+    }
+  }
+
+  return {
+    approvedTransfersCount: approvedTransfers.length,
+    unitsRedistributed,
+    expiryWastePreventedUnits,
+    mitigatedAtRiskCount,
+    unmitigatedAtRiskCount,
+  };
+}
+
+export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelligence {
+  const today = new Date();
+  const todayStartMs = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  const daysCache = new Map<string, number>();
+  const maps = buildIndexedLookupMaps(state);
+
+  const { predictions, totalUnitsInNetwork } = buildStockoutPredictions(
+    state,
+    maps,
+    today,
+    todayStartMs,
+    daysCache
+  );
+  const predictionMap = new Map(predictions.map((p) => [p.key, p]));
+
+  const expiryRisks = buildExpiryIntelligence(
+    state,
+    maps,
+    predictions,
+    predictionMap,
+    todayStartMs,
+    daysCache
+  );
+  const { recommendedTransfers, availableSurplusUnits } = buildRedistributionProposals(
+    state,
+    maps,
+    predictions,
+    today,
+    todayStartMs,
+    daysCache
+  );
+  const procurementRecommendations = buildProcurementRecommendations(maps, predictions, today);
+  const alerts = buildOperationalAlerts(
+    state,
+    maps,
+    predictions,
+    expiryRisks,
+    recommendedTransfers,
+    procurementRecommendations,
+    today
+  );
+  const impact = computeImpactMetrics(
+    state,
+    predictions,
+    recommendedTransfers,
+    maps.activePOKeys
+  );
 
   const expiringBatches = expiryRisks.filter((e) => e.remainingShelfLifeDays <= 45);
   const projectedWastageUnits = expiryRisks.reduce((s, e) => s + e.projectedWastageUnits, 0);
@@ -790,6 +978,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
     recommendedTransfers,
     procurementRecommendations,
     alerts,
+    impact,
     kpis: {
       totalFacilities: state.facilities.length,
       totalMedicines: state.medicines.length,
@@ -803,7 +992,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
       projectedWastageValue,
       availableSurplusUnits,
       pendingRedistributions: recommendedTransfers.length,
-      approvedRedistributions: state.transfers.filter((t) => t.status === 'Approved').length,
+      approvedRedistributions: impact.approvedTransfersCount,
       procurementNeededCount: procurementRecommendations.length,
     },
   };
