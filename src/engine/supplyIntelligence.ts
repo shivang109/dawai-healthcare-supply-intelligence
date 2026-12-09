@@ -35,10 +35,15 @@ export interface NetworkIntelligence {
   };
 }
 
-function daysBetween(fromDate: Date, toISODate: string): number {
+const MS_PER_DAY = 1000 * 60 * 60 * 24;
+
+function daysBetweenStartMs(startOfDayMs: number, toISODate: string, cache?: Map<string, number>): number {
+  const cached = cache?.get(toISODate);
+  if (cached !== undefined) return cached;
   const target = new Date(`${toISODate}T00:00:00`);
-  const start = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate());
-  return Math.round((target.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
+  const diff = Math.round((target.getTime() - startOfDayMs) / MS_PER_DAY);
+  cache?.set(toISODate, diff);
+  return diff;
 }
 
 function calcExponentialSmoothing(values: number[], alpha = 0.3): number {
@@ -88,6 +93,8 @@ function classifyRisk(daysRemaining: number, leadTimeDays: number, currentStock:
 
 export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelligence {
   const today = new Date();
+  const todayStartMs = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  const daysCache = new Map<string, number>();
   const facilityMap = new Map(state.facilities.map((f) => [f.id, f]));
   const medicineMap = new Map(state.medicines.map((m) => [m.id, m]));
 
@@ -100,19 +107,27 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
     batchGroups.set(key, arr);
   }
 
-  // Group consumption by facility+medicine (sorted chronologically)
-  const consGroups = new Map<string, typeof state.consumption>();
+  // Group & aggregate consumption by facility+medicine per calendar day so multiple
+  // same-day dispensing logs sum cleanly instead of diluting daily averages.
+  const consByKeyDate = new Map<string, Map<string, number>>();
   for (const c of state.consumption) {
     const key = `${c.facilityId}::${c.medicineId}`;
-    const arr = consGroups.get(key) ?? [];
-    arr.push(c);
-    consGroups.set(key, arr);
+    let byDate = consByKeyDate.get(key);
+    if (!byDate) {
+      byDate = new Map<string, number>();
+      consByKeyDate.set(key, byDate);
+    }
+    byDate.set(c.date, (byDate.get(c.date) ?? 0) + c.quantityConsumed);
   }
-  for (const arr of consGroups.values()) {
-    arr.sort((a, b) => a.date.localeCompare(b.date));
+  const consGroups = new Map<string, Array<{ date: string; quantityConsumed: number }>>();
+  for (const [key, byDate] of consByKeyDate.entries()) {
+    const dailyRows = Array.from(byDate.entries())
+      .sort(([d1], [d2]) => d1.localeCompare(d2))
+      .map(([date, quantityConsumed]) => ({ date, quantityConsumed }));
+    consGroups.set(key, dailyRows);
   }
 
-  // Pending incoming approved transfers & open purchase orders
+  // Pending incoming approved transfers & indexed purchase orders
   const pendingTransferQty = new Map<string, number>();
   for (const t of state.transfers) {
     if (t.status === 'Pending') {
@@ -122,10 +137,18 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
   }
 
   const pendingPOQty = new Map<string, number>();
+  const orderedPOsByKey = new Map<string, typeof state.purchaseOrders>();
+  const activePOKeys = new Set<string>();
   for (const po of state.purchaseOrders) {
     if (po.status === 'Ordered' || po.status === 'Pending Approval') {
       const key = `${po.facilityId}::${po.medicineId}`;
       pendingPOQty.set(key, (pendingPOQty.get(key) ?? 0) + po.quantity);
+      activePOKeys.add(key);
+      if (po.status === 'Ordered') {
+        const arr = orderedPOsByKey.get(key) ?? [];
+        arr.push(po);
+        orderedPOsByKey.set(key, arr);
+      }
     }
   }
 
@@ -144,7 +167,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
         continue;
       }
 
-      const batches = rawBatches.filter((b) => daysBetween(today, b.expiryDate) > 0);
+      const batches = rawBatches.filter((b) => daysBetweenStartMs(todayStartMs, b.expiryDate, daysCache) > 0);
       const currentStock = batches.reduce((s, b) => s + b.availableQuantity, 0);
       const reservedStock = batches.reduce((s, b) => s + b.reservedQuantity, 0);
       totalUnitsInNetwork += currentStock;
@@ -183,15 +206,10 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
       const pendingPurchaseOrders = pendingPOQty.get(key) ?? 0;
 
       // Expected Ordered POs arriving on or before raw stockout date extend effective runway
+      const keyOrderedPOs = orderedPOsByKey.get(key) ?? [];
       const incomingBeforeStockout = hasSufficientForecastData
-        ? state.purchaseOrders
-            .filter(
-              (po) =>
-                po.facilityId === fac.id &&
-                po.medicineId === med.id &&
-                po.status === 'Ordered' &&
-                (daysRemaining >= 999 || po.expectedDeliveryDate <= predictedStockoutDate)
-            )
+        ? keyOrderedPOs
+            .filter((po) => daysRemaining >= 999 || po.expectedDeliveryDate <= predictedStockoutDate)
             .reduce((s, po) => s + po.quantity, 0)
         : 0;
 
@@ -201,7 +219,9 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
           : daysRemaining;
 
       const riskLevel: RiskLevel = !hasSufficientForecastData
-        ? currentStock < minimumStockLevel
+        ? currentStock <= 0
+          ? 'Critical'
+          : currentStock < minimumStockLevel
           ? 'High'
           : 'Low'
         : classifyRisk(daysRemaining, med.leadTimeDays, currentStock, minimumStockLevel);
@@ -258,15 +278,12 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
       });
       for (let day = 0; day <= 14; day++) {
         const dStr = addDaysISO(today, day);
-        const arrivedPOQty = state.purchaseOrders
-          .filter(
-            (po) =>
-              po.facilityId === fac.id &&
-              po.medicineId === med.id &&
-              po.status === 'Ordered' &&
-              po.expectedDeliveryDate <= dStr
-          )
-          .reduce((s, po) => s + po.quantity, 0);
+        let arrivedPOQty = 0;
+        for (const po of keyOrderedPOs) {
+          if (po.expectedDeliveryDate <= dStr) {
+            arrivedPOQty += po.quantity;
+          }
+        }
         const projected = Math.max(
           0,
           Number((currentStock + arrivedPOQty - effectiveDaily * day).toFixed(1))
@@ -345,7 +362,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
       const med = medicineMap.get(b.medicineId);
       if (!fac || !med) return;
 
-      const remainingShelfLifeDays = daysBetween(today, b.expiryDate);
+      const remainingShelfLifeDays = daysBetweenStartMs(todayStartMs, b.expiryDate, daysCache);
       const isExpired = remainingShelfLifeDays <= 0;
       const estimatedConsumptionBeforeExpiry = isExpired
         ? 0
@@ -453,7 +470,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
       availableSurplusUnits += surplus;
       // Pick the best valid FEFO batch at this supplying facility (must have >= 12 days shelf life)
       const facBatches = (batchGroups.get(pred.key) ?? [])
-        .filter((b) => b.availableQuantity > 0 && daysBetween(today, b.expiryDate) >= 12)
+        .filter((b) => b.availableQuantity > 0 && daysBetweenStartMs(todayStartMs, b.expiryDate, daysCache) >= 12)
         .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
       if (facBatches.length > 0) {
         const fefoBatch = facBatches[0];
@@ -463,7 +480,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
           pred,
           surplusUnits: surplus,
           fefoBatch,
-          fefoShelfLife: daysBetween(today, fefoBatch.expiryDate),
+          fefoShelfLife: daysBetweenStartMs(todayStartMs, fefoBatch.expiryDate, daysCache),
         });
         surplusByMedicine.set(pred.medicineId, list);
       }
@@ -735,13 +752,7 @@ export function computeNetworkIntelligence(state: DawaiAppState): NetworkIntelli
 
   for (const rec of procurementRecommendations) {
     if (rec.priority === 'Critical' || rec.priority === 'High') {
-      const hasActivePO = state.purchaseOrders.some(
-        (po) =>
-          po.facilityId === rec.facilityId &&
-          po.medicineId === rec.medicineId &&
-          (po.status === 'Pending Approval' || po.status === 'Ordered')
-      );
-      if (!hasActivePO) {
+      if (!activePOKeys.has(rec.key)) {
         alerts.push({
           id: `alrt-proc-${rec.key}`,
           type: 'Procurement',

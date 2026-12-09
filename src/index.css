@@ -2,7 +2,9 @@
 
 @theme {
   --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-sans: "Public Sans", system-ui, -apple-system, sans-serif;
+  --font-editorial: "Abril Fatface", Georgia, "Times New Roman", serif;
+  --font-nav: "Oswald", "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
 
   --color-fern: #4F7942;
@@ -17,6 +19,13 @@
   --color-muted: #718096;
 }
 
+:root {
+  --dawai-font-editorial: "Abril Fatface", Georgia, "Times New Roman", serif;
+  --dawai-font-nav: "Oswald", "Inter", system-ui, -apple-system, sans-serif;
+  --dawai-font-ui: "Inter", system-ui, -apple-system, sans-serif;
+  --dawai-font-storefront: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
@@ -29,8 +38,49 @@
     text-wrap: balance;
   }
 
+  .font-editorial {
+    font-family: var(--dawai-font-editorial);
+    font-weight: 400;
+    letter-spacing: 0.01em;
+    line-height: 1.22;
+    text-wrap: balance;
+  }
+
+  /* Dashboard Workspace Typography: Abril Fatface headings paired with Inter UI */
+  .dawai-dashboard {
+    font-family: var(--dawai-font-ui);
+  }
+
+  .dawai-dashboard h1,
+  .dawai-dashboard h2 {
+    font-family: var(--dawai-font-editorial);
+    font-weight: 400;
+    letter-spacing: 0.01em;
+    line-height: 1.22;
+  }
+
+  .dawai-dashboard .recharts-wrapper,
+  .dawai-dashboard .recharts-text,
+  .dawai-dashboard button,
+  .dawai-dashboard input,
+  .dawai-dashboard select,
+  .dawai-dashboard table {
+    font-family: var(--dawai-font-ui);
+  }
+
+  .dawai-dashboard .font-nav,
+  .font-nav {
+    font-family: var(--dawai-font-nav);
+    letter-spacing: 0.015em;
+  }
+
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+
+  .dawai-dashboard :is(button, a, input, select, textarea):focus-visible {
+    outline: 2px solid #007FFF;
+    outline-offset: 2px;
   }
 }
 

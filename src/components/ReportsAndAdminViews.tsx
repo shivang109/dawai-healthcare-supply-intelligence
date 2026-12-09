@@ -54,7 +54,11 @@ const SYSTEM_ROLES_DIRECTORY: Array<{
 
 function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
   const escape = (val: string | number) => {
-    const str = String(val ?? '');
+    let str = String(val ?? '');
+    // Neutralize CSV formula injection (CWE-1236) on non-numeric strings
+    if (typeof val !== 'number' && /^[=+\-@\t\r]/.test(str)) {
+      str = `'${str}`;
+    }
     if (str.includes(',') || str.includes('"') || str.includes('\n')) {
       return `"${str.replace(/"/g, '""')}"`;
     }
@@ -295,7 +299,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, intel }) => {
       <section className="bg-white border border-[#DDE6DD] rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#E5ECE5]">
           <div>
-            <h2 className="font-display text-base font-bold text-[#171717]">
+            <h2 className="font-editorial text-lg text-[#171717]">
               Network Performance KPIs
             </h2>
             <p className="text-xs text-[#718096]">
@@ -307,7 +311,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, intel }) => {
         <div className="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="p-3.5 rounded-lg bg-[#FAFDF9] border border-[#E5ECE5]">
             <div className="text-[11px] text-[#718096]">Stockout Risk Detection</div>
-            <div className="mt-1 font-mono text-xl font-semibold text-[#171717] tabular-nums">
+            <div className="mt-1 text-xl font-bold text-[#171717] tabular-nums">
               {intel.kpis.atRiskItems} events
             </div>
             <div className="mt-0.5 text-[11px] text-[#718096]">
@@ -318,7 +322,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, intel }) => {
 
           <div className="p-3.5 rounded-lg bg-[#FAFDF9] border border-[#E5ECE5]">
             <div className="text-[11px] text-[#718096]">Mean Forecast Confidence</div>
-            <div className="mt-1 font-mono text-xl font-semibold text-[#0066CC] tabular-nums">
+            <div className="mt-1 text-xl font-bold text-[#0066CC] tabular-nums">
               {avgConfidence}%
             </div>
             <div className="mt-0.5 text-[11px] text-[#718096]">14-day demand variance model</div>
@@ -326,7 +330,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, intel }) => {
 
           <div className="p-3.5 rounded-lg bg-[#FAFDF9] border border-[#E5ECE5]">
             <div className="text-[11px] text-[#718096]">Redistribution Performance</div>
-            <div className="mt-1 font-mono text-xl font-semibold text-[#4F7942] tabular-nums">
+            <div className="mt-1 text-xl font-bold text-[#4F7942] tabular-nums">
               {totalDecisions > 0 ? `${acceptanceRate}%` : 'Pending'}
             </div>
             <div className="mt-0.5 text-[11px] text-[#718096]">
@@ -336,7 +340,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, intel }) => {
 
           <div className="p-3.5 rounded-lg bg-[#FAFDF9] border border-[#E5ECE5]">
             <div className="text-[11px] text-[#718096]">Preventable Expiry Exposure</div>
-            <div className="mt-1 font-mono text-xl font-semibold text-[#B45309] tabular-nums">
+            <div className="mt-1 text-xl font-bold text-[#B45309] tabular-nums">
               ${intel.kpis.projectedWastageValue.toLocaleString()}
             </div>
             <div className="mt-0.5 text-[11px] text-[#718096]">
@@ -350,7 +354,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, intel }) => {
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="bg-white border border-[#DDE6DD] rounded-xl p-5">
           <div className="mb-3">
-            <h3 className="font-display text-sm font-bold text-[#171717]">
+            <h3 className="font-editorial text-base text-[#171717]">
               Network Daily Consumption Trend (14 Days)
             </h3>
             <p className="text-xs text-[#718096]">
@@ -390,7 +394,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, intel }) => {
 
         <div className="bg-white border border-[#DDE6DD] rounded-xl p-5">
           <div className="mb-3">
-            <h3 className="font-display text-sm font-bold text-[#171717]">
+            <h3 className="font-editorial text-base text-[#171717]">
               Procurement Analytics by Supplier
             </h3>
             <p className="text-xs text-[#718096]">
@@ -521,7 +525,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       <section className="bg-white border border-[#DDE6DD] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E5ECE5] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-bold text-[#171717]">
+            <h2 className="font-editorial text-lg text-[#171717]">
               Connected Healthcare Facilities
             </h2>
             <p className="text-xs text-[#718096]">
@@ -612,7 +616,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         <div className="px-5 py-4 border-b border-[#E5ECE5]">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#4F7942]" />
-            <h3 className="font-display text-sm font-bold text-[#171717]">
+            <h3 className="font-editorial text-base text-[#171717]">
               Role-Based Access Control (RBAC) Directory
             </h3>
           </div>
@@ -653,7 +657,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
       {/* Immutable Audit Log */}
       <section className="bg-white border border-[#DDE6DD] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E5ECE5]">
-          <h3 className="font-display text-sm font-bold text-[#171717]">
+          <h3 className="font-editorial text-base text-[#171717]">
             System Audit Log ({state.auditLogs.length} Events)
           </h3>
           <p className="text-xs text-[#718096]">
@@ -716,8 +720,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
         >
           <form onSubmit={handleAddFacility} className="space-y-3 text-xs">
             <div>
-              <label className="block font-medium text-[#374151] mb-1">Facility Name</label>
+              <label htmlFor="fac-name-input" className="block font-medium text-[#374151] mb-1">Facility Name</label>
               <input
+                id="fac-name-input"
                 type="text"
                 required
                 value={facName}
@@ -728,8 +733,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-[#374151] mb-1">City</label>
+                <label htmlFor="fac-city-input" className="block font-medium text-[#374151] mb-1">City</label>
                 <input
+                  id="fac-city-input"
                   type="text"
                   required
                   value={facCity}
@@ -739,8 +745,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Bed Capacity</label>
+                <label htmlFor="fac-beds-input" className="block font-medium text-[#374151] mb-1">Bed Capacity</label>
                 <input
+                  id="fac-beds-input"
                   type="number"
                   min={10}
                   max={2000}
@@ -751,8 +758,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </div>
             </div>
             <div>
-              <label className="block font-medium text-[#374151] mb-1">Region</label>
+              <label htmlFor="fac-region-input" className="block font-medium text-[#374151] mb-1">Region</label>
               <input
+                id="fac-region-input"
                 type="text"
                 value={facRegion}
                 onChange={(e) => setFacRegion(e.target.value)}
@@ -760,8 +768,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
               />
             </div>
             <div>
-              <label className="block font-medium text-[#374151] mb-1">Facility Type</label>
+              <label htmlFor="fac-type-input" className="block font-medium text-[#374151] mb-1">Facility Type</label>
               <input
+                id="fac-type-input"
                 type="text"
                 value={facType}
                 onChange={(e) => setFacType(e.target.value)}
@@ -769,8 +778,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
               />
             </div>
             <div>
-              <label className="block font-medium text-[#374151] mb-1">Lead Coordinator</label>
+              <label htmlFor="fac-contact-input" className="block font-medium text-[#374151] mb-1">Lead Coordinator</label>
               <input
+                id="fac-contact-input"
                 type="text"
                 value={facContact}
                 onChange={(e) => setFacContact(e.target.value)}

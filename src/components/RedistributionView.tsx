@@ -73,31 +73,41 @@ export const RedistributionView: React.FC<RedistributionViewProps> = ({
     (selectedFromPred?.currentStock ?? 0) - (selectedFromPred?.minimumStockLevel ?? 0)
   );
   const invalidManualTransfer =
-    fromFacId === toFacId || qty <= 0 || qty > maxFromAvailable || maxFromAvailable <= 0;
+    !medId ||
+    !selectedFromPred ||
+    fromFacId === toFacId ||
+    qty <= 0 ||
+    qty > maxFromAvailable ||
+    maxFromAvailable <= 0;
 
-  // Build Facility x Medicine Availability Matrix
-  const matrixRows = state.medicines.map((med) => {
-    const cells = state.facilities.map((fac) => {
-      const pred = intel.predictions.find(
-        (p) => p.facilityId === fac.id && p.medicineId === med.id
-      );
-      return {
-        facilityId: fac.id,
-        stock: pred?.currentStock ?? 0,
-        days: pred?.daysRemaining ?? 0,
-        risk: pred?.riskLevel ?? 'Low',
-        surplus: Math.max(
-          0,
-          (pred?.currentStock ?? 0) -
-            Math.max(
-              pred?.minimumStockLevel ?? 15,
-              Math.ceil((pred?.avgDailyConsumption ?? 1) * 10)
-            )
-        ),
-      };
+  // Build Facility x Medicine Availability Matrix via O(P) lookup map
+  const matrixRows = useMemo(() => {
+    const predMap = new Map(intel.predictions.map((p) => [p.key, p]));
+    return state.medicines.map((med) => {
+      const cells = state.facilities.map((fac) => {
+        const pred = predMap.get(`${fac.id}::${med.id}`);
+        return {
+          facilityId: fac.id,
+          hasPred: Boolean(pred),
+          dataSufficiency: pred?.dataSufficiency ?? 'insufficient',
+          stock: pred?.currentStock ?? 0,
+          days: pred?.daysRemaining ?? 999,
+          risk: pred?.riskLevel ?? 'Low',
+          surplus: pred
+            ? Math.max(
+                0,
+                pred.currentStock -
+                  Math.max(
+                    pred.minimumStockLevel,
+                    Math.ceil(pred.avgDailyConsumption * 10)
+                  )
+              )
+            : 0,
+        };
+      });
+      return { med, cells };
     });
-    return { med, cells };
-  });
+  }, [state.medicines, state.facilities, intel.predictions]);
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -120,7 +130,7 @@ export const RedistributionView: React.FC<RedistributionViewProps> = ({
       <section className="bg-white border border-[#DDE6DD] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E5ECE5] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-bold text-[#171717]">
+            <h2 className="font-editorial text-lg text-[#171717]">
               Smart Redistribution Proposals ({intel.recommendedTransfers.length} Pending)
             </h2>
             <p className="text-xs text-[#718096]">
@@ -210,7 +220,7 @@ export const RedistributionView: React.FC<RedistributionViewProps> = ({
       {/* Network Facility Stock Matrix */}
       <section className="bg-white border border-[#DDE6DD] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E5ECE5]">
-          <h3 className="font-display text-sm font-bold text-[#171717]">
+          <h3 className="font-editorial text-base text-[#171717]">
             Cross-Facility Availability & Surplus Matrix
           </h3>
           <p className="text-xs text-[#718096]">
@@ -262,7 +272,11 @@ export const RedistributionView: React.FC<RedistributionViewProps> = ({
                         {cell.stock} {med.unit}
                       </div>
                       <div className="text-[10px] text-[#718096]">
-                        {cell.days >= 999 ? 'No burn' : `${cell.days}d`}
+                        {!cell.hasPred
+                          ? 'Not stocked'
+                          : cell.days >= 999
+                          ? 'No burn'
+                          : `${cell.days}d`}
                         {cell.surplus > 10 ? ` · +${cell.surplus} surplus` : ''}
                       </div>
                     </td>
@@ -278,7 +292,7 @@ export const RedistributionView: React.FC<RedistributionViewProps> = ({
       <section className="bg-white border border-[#DDE6DD] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E5ECE5] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="font-display text-sm font-bold text-[#171717]">
+            <h3 className="font-editorial text-base text-[#171717]">
               Transfer History & Approval Decisions
             </h3>
             <p className="text-xs text-[#718096]">

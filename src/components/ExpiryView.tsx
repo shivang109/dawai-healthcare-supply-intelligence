@@ -124,7 +124,7 @@ export const ExpiryView: React.FC<ExpiryViewProps> = ({
             <span>Batches Expiring ≤ 45 Days</span>
             <Clock className="w-4 h-4 text-[#D97706]" aria-hidden="true" />
           </div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-[#B45309] tabular-nums">
+          <div className="mt-2 text-2xl font-bold text-[#B45309] tabular-nums">
             {imminentCount}
           </div>
           <p className="mt-1 text-xs text-[#718096]">Prioritized under FEFO dispensing rules</p>
@@ -135,7 +135,7 @@ export const ExpiryView: React.FC<ExpiryViewProps> = ({
             <span>Projected Unconsumed Wastage</span>
             <AlertTriangle className="w-4 h-4 text-[#DC2626]" aria-hidden="true" />
           </div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-[#B91C1C] tabular-nums">
+          <div className="mt-2 text-2xl font-bold text-[#B91C1C] tabular-nums">
             {totalWastageUnits} units
           </div>
           <p className="mt-1 text-xs text-[#718096]">
@@ -148,7 +148,7 @@ export const ExpiryView: React.FC<ExpiryViewProps> = ({
             <span>Preventable Wastage Value</span>
             <ArrowLeftRight className="w-4 h-4 text-[#4F7942]" aria-hidden="true" />
           </div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-[#171717] tabular-nums">
+          <div className="mt-2 text-2xl font-bold text-[#171717] tabular-nums">
             ${totalWastageValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </div>
           <p className="mt-1 text-xs text-[#4F7942]">
@@ -161,7 +161,7 @@ export const ExpiryView: React.FC<ExpiryViewProps> = ({
       <section className="bg-white border border-[#DDE6DD] rounded-xl p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="font-display text-sm font-bold text-[#171717]">
+            <h2 className="font-editorial text-lg text-[#171717]">
               Network Batch Expiry Timeline
             </h2>
             <p className="text-xs text-[#718096]">
@@ -278,7 +278,10 @@ export const ExpiryView: React.FC<ExpiryViewProps> = ({
               <tr className="border-b border-[#E5ECE5] bg-[#FAFDF9] text-[11px] font-semibold text-[#718096]">
                 <th className="py-3 px-4">Medicine & Batch</th>
                 <th className="py-3 px-3">Facility</th>
-                <th className="py-3 px-3 text-right">
+                <th
+                  className="py-3 px-3 text-right"
+                  aria-sort={sortBy === 'available' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('available')}
@@ -289,7 +292,10 @@ export const ExpiryView: React.FC<ExpiryViewProps> = ({
                   </button>
                 </th>
                 <th className="py-3 px-3 text-right">Expiry Date</th>
-                <th className="py-3 px-3 text-right">
+                <th
+                  className="py-3 px-3 text-right"
+                  aria-sort={sortBy === 'shelfLife' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('shelfLife')}
@@ -300,7 +306,10 @@ export const ExpiryView: React.FC<ExpiryViewProps> = ({
                   </button>
                 </th>
                 <th className="py-3 px-3 text-right">Est. Use Before Expiry</th>
-                <th className="py-3 px-3 text-right">
+                <th
+                  className="py-3 px-3 text-right"
+                  aria-sort={sortBy === 'wastage' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('wastage')}

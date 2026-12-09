@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Send, Sparkles, Loader2, AlertCircle, RotateCcw } from 'lucide-react';
-import { DawaiAppState } from '../types/dawai';
+import { DawaiAppState, UserAccount } from '../types/dawai';
 import { NetworkIntelligence } from '../engine/supplyIntelligence';
 import { MarkdownText } from './ui/MarkdownText';
 import { apiFetch } from '../services/apiClient';
@@ -8,6 +8,8 @@ import { apiFetch } from '../services/apiClient';
 interface AiAssistantViewProps {
   state: DawaiAppState;
   intel: NetworkIntelligence;
+  selectedFacilityFilter?: string;
+  currentUser?: UserAccount | null;
 }
 
 interface ChatMessage {
@@ -16,106 +18,47 @@ interface ChatMessage {
   content: string;
   timestamp: string;
   mode?: 'gemini' | 'local-intelligence-engine';
+  fallbackReason?: string;
 }
 
+const WELCOME_MESSAGE_CONTENT =
+  'Welcome to DAWAI Decision Intelligence. I answer questions using live backend records—connected facilities, medicines, active batches, FEFO expiries, daily dispensing history, pending transfers, and purchase orders.\n\nSelect a quick operational query or ask anything in natural language about inventory, stockout predictions, expiry waste risk, surplus redistribution, procurement, or facility comparisons.';
+
 const SUGGESTED_PROMPTS = [
-  'Which medicines may run out this week?',
-  'Which facility has excess stock across the network?',
+  'Give me the complete inventory summary.',
+  'Which medicines might run out?',
   'Which batches are expiring soon?',
-  'Recommend a redistribution plan across connected facilities.',
-  'What medicines require procurement?',
-  'Summarize the most critical supply-chain risks right now.',
+  'Which facilities have surplus stock?',
+  'What medicines should we procure?',
+  'Compare all connected facilities.',
+  'Give me a complete healthcare network report.',
 ];
 
-export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ state, intel }) => {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      content:
-        'Welcome to DAWAI Decision Intelligence. I analyze live stock levels, 14-day consumption forecasts, FEFO batch expiries, incoming orders, and safety-stock thresholds across all connected facilities.\n\nSelect a quick operational question or ask anything about shortages, surplus inventory, redistribution plans, or procurement priorities.',
-      timestamp: new Date().toISOString(),
-    },
-  ]);
+function createWelcomeMessage(): ChatMessage {
+  return {
+    id: `welcome-${Date.now()}`,
+    role: 'assistant',
+    content: WELCOME_MESSAGE_CONTENT,
+    timestamp: new Date().toISOString(),
+  };
+}
+
+export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
+  state,
+  intel,
+  selectedFacilityFilter = 'all',
+  currentUser = null,
+}) => {
+  const [messages, setMessages] = useState<ChatMessage[]>(() => [createWelcomeMessage()]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  const networkContext = useMemo(() => {
-    return {
-      asOfDate: new Date().toISOString().slice(0, 10),
-      kpis: intel.kpis,
-      facilities: state.facilities.map((f) => ({
-        id: f.id,
-        code: f.code,
-        name: f.name,
-        beds: f.beds,
-        transitHoursTo: f.transitHoursTo,
-      })),
-      stockoutPredictions: intel.predictions.map((p) => ({
-        facility: p.facilityName,
-        facilityId: p.facilityId,
-        medicine: p.medicineName,
-        alias: p.scenarioAlias ?? null,
-        stock: p.currentStock,
-        reserved: p.reservedStock,
-        unit: p.unit,
-        safetyMin: p.minimumStockLevel,
-        avgDailyUse: p.avgDailyConsumption,
-        daysLeft: p.daysRemaining,
-        adjustedDaysLeft: p.adjustedDaysRemaining,
-        pendingIncoming: p.pendingIncomingTransfers + p.pendingPurchaseOrders,
-        estStockoutDate: p.predictedStockoutDate,
-        leadTimeDays: p.supplierLeadTimeDays,
-        risk: p.riskLevel,
-        dataSufficiency: p.dataSufficiency,
-      })),
-      imminentExpiryBatches: intel.expiryRisks
-        .filter((e) => e.remainingShelfLifeDays <= 60 || e.projectedWastageUnits > 0)
-        .map((e) => ({
-          batch: e.batchNumber,
-          medicine: e.medicineName,
-          facility: e.facilityName,
-          available: e.availableQuantity,
-          unit: e.unit,
-          expiryDate: e.expiryDate,
-          shelfLifeDays: e.remainingShelfLifeDays,
-          estUseBeforeExpiry: e.estimatedConsumptionBeforeExpiry,
-          projectedWastage: e.projectedWastageUnits,
-          projectedWastageCost: e.projectedWastageCost,
-          candidateTarget: e.redistributionTargetFacilityName,
-        })),
-      pendingRedistributionProposals: intel.recommendedTransfers.map((t) => ({
-        id: t.id,
-        medicine: t.medicineName,
-        from: t.fromFacilityName,
-        to: t.toFacilityName,
-        qty: t.recommendedQuantity,
-        unit: t.unit,
-        batch: t.batchNumber,
-        fromAfter: t.fromPostTransferStock,
-        fromSafetyMin: t.fromSafetyStock,
-        toDaysBefore: t.toDaysRemainingBefore,
-        toDaysAfter: t.toDaysRemainingAfter,
-        transitHours: t.transitHours,
-        avoidsExpiryWastage: t.avoidsExpiryWastage,
-      })),
-      topProcurementNeeds: intel.procurementRecommendations.slice(0, 12).map((r) => ({
-        facility: r.facilityName,
-        medicine: r.medicineName,
-        currentStock: r.currentStock,
-        pendingIncoming: r.pendingIncoming,
-        forecast30d: r.forecast30DayDemand,
-        reorderPoint: r.reorderPoint,
-        recommendedQty: r.recommendedQuantity,
-        suggestedReorderDate: r.suggestedReorderDate,
-        supplier: r.supplierName,
-        leadTimeDays: r.leadTimeDays,
-        priority: r.priority,
-      })),
-    };
-  }, [state.facilities, intel]);
+  const scopedFacilitiesCount = useMemo(() => {
+    if (selectedFacilityFilter === 'all') return state.facilities.length;
+    return state.facilities.some((f) => f.id === selectedFacilityFilter) ? 1 : 0;
+  }, [state.facilities, selectedFacilityFilter]);
 
   const sendMessage = async (textToSend: string) => {
     const trimmed = textToSend.trim();
@@ -139,11 +82,17 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ state, intel }
     }, 50);
 
     try {
+      // Only send actual conversational turns after the static welcome prompt
+      const conversationTurns = nextHistory
+        .filter((m) => !m.id.startsWith('welcome'))
+        .map((m) => ({ role: m.role, content: m.content }));
+
       const res = await apiFetch('/api/ai/chat', {
         method: 'POST',
         body: JSON.stringify({
-          messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
-          networkContext,
+          messages: conversationTurns,
+          selectedFacilityFilter,
+          userFacilityId: currentUser?.facilityId ?? null,
         }),
       });
       const data = await res.json();
@@ -157,6 +106,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ state, intel }
         content: data.reply,
         timestamp: new Date().toISOString(),
         mode: data.mode,
+        fallbackReason: data.fallbackReason,
       };
       setMessages((prev) => [...prev, aiMsg]);
     } catch (err: unknown) {
@@ -169,6 +119,12 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ state, intel }
     }
   };
 
+  const handleClearChat = () => {
+    setMessages([createWelcomeMessage()]);
+    setErrorMsg(null);
+    setInput('');
+  };
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:h-[calc(100vh-150px)] min-h-[540px]">
       {/* Left Sidebar: Quick Operational Queries & Live Grounding Scope */}
@@ -176,12 +132,13 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ state, intel }
         <div>
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[#007FFF]" aria-hidden="true" />
-            <h2 className="font-display text-sm font-bold text-[#171717]">
+            <h2 className="font-editorial text-base text-[#171717]">
               Supply Intelligence Queries
             </h2>
           </div>
           <p className="mt-1 text-xs text-[#718096] leading-relaxed">
-            Grounded in live inventory, FEFO batch expiries, and consumption forecasts across all {state.facilities.length} facilities.
+            Grounded in live backend inventory, FEFO batch expiries, and consumption forecasts across {scopedFacilitiesCount}{' '}
+            {scopedFacilitiesCount === 1 ? 'facility' : 'facilities'}.
           </p>
 
           <div className="mt-4 space-y-2">
@@ -205,7 +162,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ state, intel }
             {intel.kpis.criticalStockouts} critical stockouts · {intel.kpis.expiringBatchesCount} expiring batches · {intel.kpis.pendingRedistributions} pending proposals
           </div>
           <p>
-            Every response identifies underlying data and assumptions. Recommendations require administrator approval.
+            Every response identifies recorded vs. estimated figures and data gaps. Recommendations require authorized human approval.
           </p>
         </div>
       </aside>
@@ -214,19 +171,16 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ state, intel }
       <section className="lg:col-span-8 bg-white border border-[#DDE6DD] rounded-xl flex flex-col overflow-hidden min-h-[460px]">
         <div className="px-5 py-3.5 border-b border-[#E5ECE5] flex items-center justify-between bg-[#FAFDF9]">
           <div>
-            <h3 className="font-display text-sm font-bold text-[#171717]">
+            <h3 className="font-editorial text-base text-[#171717]">
               DAWAI Conversational Decision Assistant
             </h3>
             <p className="text-[11px] text-[#718096]">
-              Ask operational questions about shortages, surplus stock, expiry risks, and procurement.
+              Ask multi-turn operational questions about shortages, surplus stock, expiry risks, and procurement.
             </p>
           </div>
           <button
             type="button"
-            onClick={() => {
-              setMessages([messages[0]]);
-              setErrorMsg(null);
-            }}
+            onClick={handleClearChat}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#718096] hover:text-[#171717] border border-[#D4DFD4] bg-white rounded-md cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -253,11 +207,17 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({ state, intel }
                       msg.role === 'user' ? 'text-[#DCEFD8]' : 'text-[#0066CC]'
                     }`}
                   >
-                    {msg.role === 'user' ? 'Administrator' : 'DAWAI Decision Intelligence'}
+                    {msg.role === 'user'
+                      ? currentUser?.name || currentUser?.role || 'Administrator'
+                      : 'DAWAI Decision Intelligence'}
                   </span>
                   {msg.mode && (
                     <span className="text-[10px] font-mono text-[#718096]">
-                      {msg.mode === 'gemini' ? 'Gemini AI' : 'Live Network Engine'}
+                      {msg.mode === 'gemini'
+                        ? 'Gemini AI'
+                        : msg.fallbackReason && msg.fallbackReason !== 'not_configured'
+                        ? 'Live Network Engine (Gemini Fallback)'
+                        : 'Live Network Engine (Local)'}
                     </span>
                   )}
                 </div>

@@ -106,7 +106,7 @@ export const ProcurementView: React.FC<ProcurementViewProps> = ({
             <span>Reorder Triggers</span>
             <ShoppingCart className="w-4 h-4 text-[#4F7942]" aria-hidden="true" />
           </div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-[#171717] tabular-nums">
+          <div className="mt-2 text-2xl font-bold text-[#171717] tabular-nums">
             {filteredRecs.length}
           </div>
           <p className="mt-1 text-xs text-[#718096]">
@@ -119,7 +119,7 @@ export const ProcurementView: React.FC<ProcurementViewProps> = ({
             <span>Estimated Replenishment Spend</span>
             <DollarSign className="w-4 h-4 text-[#007FFF]" aria-hidden="true" />
           </div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-[#0066CC] tabular-nums">
+          <div className="mt-2 text-2xl font-bold text-[#0066CC] tabular-nums">
             ${totalRecommendedSpend.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </div>
           <p className="mt-1 text-xs text-[#718096]">
@@ -132,7 +132,7 @@ export const ProcurementView: React.FC<ProcurementViewProps> = ({
             <span>Active Purchase Orders</span>
             <Clock className="w-4 h-4 text-[#D97706]" aria-hidden="true" />
           </div>
-          <div className="mt-2 font-mono text-2xl font-semibold text-[#171717] tabular-nums">
+          <div className="mt-2 text-2xl font-bold text-[#171717] tabular-nums">
             {pendingApprovalPOs + activeOrderedPOs}
           </div>
           <p className="mt-1 text-xs text-[#718096]">
@@ -145,7 +145,7 @@ export const ProcurementView: React.FC<ProcurementViewProps> = ({
       <section className="bg-white border border-[#DDE6DD] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E5ECE5] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-bold text-[#171717]">
+            <h2 className="font-editorial text-lg text-[#171717]">
               Intelligent Procurement Planning
             </h2>
             <p className="text-xs text-[#718096]">
@@ -273,7 +273,7 @@ export const ProcurementView: React.FC<ProcurementViewProps> = ({
       {/* Purchase Orders History & Receiving */}
       <section className="bg-white border border-[#DDE6DD] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E5ECE5]">
-          <h3 className="font-display text-sm font-bold text-[#171717]">
+          <h3 className="font-editorial text-base text-[#171717]">
             Purchase Requests & Order Tracking
           </h3>
           <p className="text-xs text-[#718096]">

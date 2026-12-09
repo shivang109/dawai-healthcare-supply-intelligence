@@ -3,12 +3,17 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import { normalizeAppState } from './server/aiContext.ts';
 import {
-  synthesizeLocalBriefing,
-  synthesizeLocalChatReply,
-  type NetworkContextSnapshot,
-} from './server/aiFallback.ts';
+  createGeminiClient,
+  processAiChat,
+  processAiExplain,
+} from './server/geminiService.ts';
+import {
+  createRateLimiter,
+  enforceStateMutationPermissions,
+  validateDawaiStatePayload,
+} from './server/stateGuard.ts';
 import { createFirebaseAuthMiddleware } from './server/firebaseAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -67,21 +72,6 @@ function writeDb(db: PersistedDatabase): void {
   fs.renameSync(tempFile, DB_FILE);
 }
 
-function createGeminiClient() {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '4mb' }));
@@ -91,6 +81,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
 
   if (req.path.startsWith('/api/')) {
     const start = Date.now();
@@ -106,6 +97,9 @@ const requireFirebaseAuth = createFirebaseAuthMiddleware(
   () => FIREBASE_PROJECT_ID,
   () => readDb().trustedRoles
 );
+
+const aiRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 30 });
+const adminRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 15 });
 
 app.get('/api/health', (_req, res) => {
   const hasGemini = Boolean(createGeminiClient());
@@ -129,7 +123,7 @@ app.get('/api/auth/session', requireFirebaseAuth, (req, res) => {
   });
 });
 
-app.post('/api/admin/assign-role', requireFirebaseAuth, (req, res) => {
+app.post('/api/admin/assign-role', requireFirebaseAuth, adminRateLimiter, (req, res) => {
   const caller = req.firebaseUser!;
   if (caller.role !== 'System Administrator' && caller.role !== 'Supply Chain Manager') {
     res.status(403).json({
@@ -171,20 +165,27 @@ app.get('/api/state', requireFirebaseAuth, (_req, res) => {
 });
 
 app.put('/api/state', requireFirebaseAuth, (req, res) => {
-  const incoming = req.body?.state;
-  if (
-    !incoming ||
-    typeof incoming !== 'object' ||
-    !Array.isArray(incoming.facilities) ||
-    !Array.isArray(incoming.medicines) ||
-    !Array.isArray(incoming.batches)
-  ) {
-    res.status(400).json({ error: 'Invalid DAWAI network state payload.' });
+  const validation = validateDawaiStatePayload(req.body?.state);
+  if (!validation.ok) {
+    res.status(400).json({ error: validation.error });
     return;
   }
 
+  const caller = req.firebaseUser!;
   const db = readDb();
-  db.state = incoming;
+  const currentState = normalizeAppState(db.state);
+
+  const authz = enforceStateMutationPermissions({
+    role: caller.role,
+    currentState,
+    incomingState: validation.state,
+  });
+  if (!authz.allowed) {
+    res.status(403).json({ error: authz.error });
+    return;
+  }
+
+  db.state = validation.state;
   db.updatedAt = new Date().toISOString();
   writeDb(db);
   res.json({ ok: true, updatedAt: db.updatedAt });
@@ -209,85 +210,57 @@ app.post('/api/state/reset', requireFirebaseAuth, (req, res) => {
 
 // --- PROTECTED AI DECISION INTELLIGENCE API (GEMINI + DETERMINISTIC FALLBACK) ---
 
-app.post('/api/ai/chat', requireFirebaseAuth, async (req, res) => {
+app.post('/api/ai/chat', requireFirebaseAuth, aiRateLimiter, async (req, res) => {
   try {
-    const { messages, networkContext } = req.body ?? {};
+    const caller = req.firebaseUser!;
+    const { messages, selectedFacilityFilter, userFacilityId } = req.body ?? {};
+
     if (!Array.isArray(messages) || messages.length === 0) {
       res.status(400).json({ error: 'A non-empty messages array is required.' });
       return;
     }
 
     const validMessages = messages
-      .slice(-12)
+      .slice(-16)
       .filter((m: unknown): m is { role: string; content: string } => {
         if (!m || typeof m !== 'object') return false;
         const rec = m as Record<string, unknown>;
-        return typeof rec.role === 'string' && typeof rec.content === 'string';
-      });
+        return (
+          (rec.role === 'user' || rec.role === 'assistant') &&
+          typeof rec.content === 'string' &&
+          rec.content.trim().length > 0
+        );
+      })
+      .map((m) => ({
+        role: m.role,
+        content: m.content.trim().slice(0, 2500),
+      }));
 
-    const latestUserPrompt =
-      [...validMessages].reverse().find((m) => m.role === 'user')?.content ?? '';
-
-    const ai = createGeminiClient();
-    if (!ai) {
-      const localReply = synthesizeLocalChatReply(
-        latestUserPrompt,
-        (networkContext ?? {}) as NetworkContextSnapshot
-      );
-      res.json({
-        reply: localReply,
-        mode: 'local-intelligence-engine',
-      });
+    if (validMessages.length === 0) {
+      res.status(400).json({ error: 'At least one valid user message is required.' });
       return;
     }
 
-    const sanitizedHistory = validMessages
-      .map((m) => `${m.role === 'user' ? 'Administrator' : 'DAWAI Assistant'}: ${m.content.slice(0, 2000)}`)
-      .join('\n\n');
+    const db = readDb();
+    const claimFacilityId =
+      typeof caller.claims?.facilityId === 'string' && caller.claims.facilityId.trim()
+        ? caller.claims.facilityId.trim()
+        : null;
+    const requestedRestrictedFacility =
+      typeof userFacilityId === 'string' && userFacilityId.trim()
+        ? userFacilityId.trim()
+        : null;
 
-    const systemInstruction = [
-      'You are DAWAI Decision Intelligence, an AI healthcare supply-chain advisor for hospital administrators, pharmacy managers, and supply-chain coordinators.',
-      'Your mission: Predict. Prevent. Protect.',
-      'Strict rules:',
-      '1. Ground EVERY answer exclusively in the LIVE NETWORK SNAPSHOT JSON provided below. Cite exact facility names, medicine names, batch numbers, quantities, daily consumption rates, days remaining, expiry dates, and safety stock thresholds.',
-      '2. Always explicitly state the underlying data and assumptions (e.g., 14-day moving average / exponential smoothing consumption rate, FEFO priority, preserving supplier minimum safety stock, simulated dataset prototype notice).',
-      '3. Emphasize that DAWAI recommendations require human review and manual approval before any physical transfer or purchase order is executed.',
-      '4. Keep responses crisp, structured, scannable, and practical for clinical supply operators. Use concise bullet lists and clear headings. Avoid generic fluff.',
-      '5. If the user asks about a medicine or facility not present in the snapshot, clearly say so instead of inventing numbers.',
-    ].join('\n');
-
-    const contextString = JSON.stringify(networkContext ?? {}, null, 2).slice(0, 32000);
-    const prompt = `LIVE NETWORK SNAPSHOT (current state of DAWAI simulated facilities):\n\`\`\`json\n${contextString}\n\`\`\`\n\nCONVERSATION:\n${sanitizedHistory}\n\nProvide the next response as DAWAI Decision Intelligence:`;
-
-    try {
-      const response = await ai.models.generateContent({
-        model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
-        contents: prompt,
-        config: {
-          systemInstruction,
-        },
-      });
-
-      const text = response.text?.trim();
-      if (text) {
-        res.json({ reply: text, mode: 'gemini' });
-        return;
-      }
-    } catch (geminiErr: unknown) {
-      console.warn(
-        '[DAWAI Gemini fallback triggered]',
-        geminiErr instanceof Error ? geminiErr.message : geminiErr
-      );
-    }
-
-    const fallbackReply = synthesizeLocalChatReply(
-      latestUserPrompt,
-      (networkContext ?? {}) as NetworkContextSnapshot
-    );
-    res.json({
-      reply: fallbackReply,
-      mode: 'local-intelligence-engine',
+    const result = await processAiChat({
+      rawState: db.state,
+      userRole: caller.role,
+      restrictedFacilityId: claimFacilityId ?? requestedRestrictedFacility,
+      selectedFacilityFilter:
+        typeof selectedFacilityFilter === 'string' ? selectedFacilityFilter : 'all',
+      messages: validMessages,
     });
+
+    res.json(result);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unexpected server error while processing chat.';
     console.error('[DAWAI /api/ai/chat error]', message);
@@ -295,7 +268,7 @@ app.post('/api/ai/chat', requireFirebaseAuth, async (req, res) => {
   }
 });
 
-app.post('/api/ai/explain', requireFirebaseAuth, async (req, res) => {
+app.post('/api/ai/explain', requireFirebaseAuth, aiRateLimiter, async (req, res) => {
   try {
     const { topic, itemData, networkSummary } = req.body ?? {};
     if (!topic || !itemData) {
@@ -303,56 +276,13 @@ app.post('/api/ai/explain', requireFirebaseAuth, async (req, res) => {
       return;
     }
 
-    const ai = createGeminiClient();
-    if (!ai) {
-      const briefing = synthesizeLocalBriefing(
-        String(topic),
-        itemData as Record<string, unknown>,
-        (networkSummary ?? {}) as Record<string, unknown>
-      );
-      res.json({ briefing, mode: 'local-intelligence-engine' });
-      return;
-    }
+    const result = await processAiExplain({
+      topic: String(topic),
+      itemData: itemData as Record<string, unknown>,
+      networkSummary: (networkSummary ?? {}) as Record<string, unknown>,
+    });
 
-    const systemInstruction = [
-      'You are DAWAI Decision Intelligence.',
-      'Generate a concise, explainable executive supply-chain briefing (max 180 words).',
-      'Structure into 3 short parts:',
-      '1) Risk Assessment (why this shortage, expiry, or transfer matters right now using exact numbers)',
-      '2) Recommended Action (specific transfer or procurement step, respecting safety stock & FEFO)',
-      '3) Data & Assumptions (clearly state consumption window, lead time, and human approval requirement).',
-      'Be direct, clinical, and accurate to the JSON provided.',
-    ].join('\n');
-
-    const prompt = `TOPIC: ${String(topic).slice(0, 200)}\n\nTARGET ITEM DATA:\n${JSON.stringify(itemData, null, 2).slice(0, 8000)}\n\nNETWORK CONTEXT:\n${JSON.stringify(networkSummary ?? {}, null, 2).slice(0, 8000)}`;
-
-    try {
-      const response = await ai.models.generateContent({
-        model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
-        contents: prompt,
-        config: {
-          systemInstruction,
-        },
-      });
-
-      const text = response.text?.trim();
-      if (text) {
-        res.json({ briefing: text, mode: 'gemini' });
-        return;
-      }
-    } catch (geminiErr: unknown) {
-      console.warn(
-        '[DAWAI /api/ai/explain fallback triggered]',
-        geminiErr instanceof Error ? geminiErr.message : geminiErr
-      );
-    }
-
-    const fallbackBriefing = synthesizeLocalBriefing(
-      String(topic),
-      itemData as Record<string, unknown>,
-      (networkSummary ?? {}) as Record<string, unknown>
-    );
-    res.json({ briefing: fallbackBriefing, mode: 'local-intelligence-engine' });
+    res.json(result);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unexpected server error while generating AI explanation.';
     console.error('[DAWAI /api/ai/explain error]', message);

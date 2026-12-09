@@ -477,7 +477,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             <thead>
               <tr className="border-b border-[#E5ECE5] bg-[#FAFDF9] text-[11px] font-semibold text-[#718096]">
                 <th className="py-3 pl-4 pr-2 w-8" aria-label="Expand batch details" />
-                <th className="py-3 px-3">
+                <th
+                  className="py-3 px-3"
+                  aria-sort={sortBy === 'medicine' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('medicine')}
@@ -488,7 +491,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </button>
                 </th>
                 <th className="py-3 px-3">Facility</th>
-                <th className="py-3 px-3 text-right">
+                <th
+                  className="py-3 px-3 text-right"
+                  aria-sort={sortBy === 'available' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('available')}
@@ -500,7 +506,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </th>
                 <th className="py-3 px-3 text-right">Reserved</th>
                 <th className="py-3 px-3 text-right">Safety Min</th>
-                <th className="py-3 px-3 text-right">
+                <th
+                  className="py-3 px-3 text-right"
+                  aria-sort={sortBy === 'expiry' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('expiry')}
@@ -510,7 +519,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
-                <th className="py-3 px-3">
+                <th
+                  className="py-3 px-3"
+                  aria-sort={sortBy === 'risk' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('risk')}
@@ -808,14 +820,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         >
           <form onSubmit={handleAddMedSubmit} className="space-y-3.5 text-xs" noValidate>
             {medFormError && (
-              <div className="p-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B]">
+              <div role="alert" className="p-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B]">
                 {medFormError}
               </div>
             )}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
-                <label className="block font-medium text-[#374151] mb-1">Medicine Name</label>
+                <label htmlFor="med-name-input" className="block font-medium text-[#374151] mb-1">Medicine Name</label>
                 <input
+                  id="med-name-input"
                   type="text"
                   required
                   value={medName}
@@ -825,8 +838,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Code</label>
+                <label htmlFor="med-code-input" className="block font-medium text-[#374151] mb-1">Code</label>
                 <input
+                  id="med-code-input"
                   type="text"
                   required
                   value={medCode}
@@ -838,8 +852,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Category</label>
+                <label htmlFor="med-cat-input" className="block font-medium text-[#374151] mb-1">Category</label>
                 <input
+                  id="med-cat-input"
                   type="text"
                   value={medCategory}
                   onChange={(e) => setMedCategory(e.target.value)}
@@ -848,8 +863,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Unit</label>
+                <label htmlFor="med-unit-input" className="block font-medium text-[#374151] mb-1">Unit</label>
                 <input
+                  id="med-unit-input"
                   type="text"
                   value={medUnit}
                   onChange={(e) => setMedUnit(e.target.value)}
@@ -858,8 +874,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Unit Cost ($)</label>
+                <label htmlFor="med-cost-input" className="block font-medium text-[#374151] mb-1">Unit Cost ($)</label>
                 <input
+                  id="med-cost-input"
                   type="number"
                   min={0}
                   step={0.01}
@@ -871,8 +888,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Supplier Name</label>
+                <label htmlFor="med-supplier-input" className="block font-medium text-[#374151] mb-1">Supplier Name</label>
                 <input
+                  id="med-supplier-input"
                   type="text"
                   value={medSupplier}
                   onChange={(e) => setMedSupplier(e.target.value)}
@@ -881,8 +899,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Lead Time (Days)</label>
+                <label htmlFor="med-lead-input" className="block font-medium text-[#374151] mb-1">Lead Time (Days)</label>
                 <input
+                  id="med-lead-input"
                   type="number"
                   min={1}
                   max={120}
@@ -894,8 +913,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Manufacturer</label>
+                <label htmlFor="med-mfg-input" className="block font-medium text-[#374151] mb-1">Manufacturer</label>
                 <input
+                  id="med-mfg-input"
                   type="text"
                   value={medManufacturer}
                   onChange={(e) => setMedManufacturer(e.target.value)}
@@ -904,8 +924,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Storage Requirement</label>
+                <label htmlFor="med-storage-input" className="block font-medium text-[#374151] mb-1">Storage Requirement</label>
                 <input
+                  id="med-storage-input"
                   type="text"
                   value={medStorage}
                   onChange={(e) => setMedStorage(e.target.value)}
@@ -941,14 +962,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         >
           <form onSubmit={handleBatchSubmit} className="space-y-3.5 text-xs" noValidate>
             {batchFormError && (
-              <div className="p-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B]">
+              <div role="alert" className="p-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B]">
                 {batchFormError}
               </div>
             )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Facility</label>
+                <label htmlFor="batch-fac-select" className="block font-medium text-[#374151] mb-1">Facility</label>
                 <select
+                  id="batch-fac-select"
                   value={newFacId || state.facilities[0]?.id || ''}
                   onChange={(e) => setNewFacId(e.target.value)}
                   className="w-full h-9 px-2.5 border border-[#D4DFD4] rounded-lg"
@@ -961,8 +983,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </select>
               </div>
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Medicine</label>
+                <label htmlFor="batch-med-select" className="block font-medium text-[#374151] mb-1">Medicine</label>
                 <select
+                  id="batch-med-select"
                   value={newMedId || state.medicines[0]?.id || ''}
                   onChange={(e) => setNewMedId(e.target.value)}
                   className="w-full h-9 px-2.5 border border-[#D4DFD4] rounded-lg"
@@ -978,8 +1001,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Batch Number</label>
+                <label htmlFor="batch-num-input" className="block font-medium text-[#374151] mb-1">Batch Number</label>
                 <input
+                  id="batch-num-input"
                   type="text"
                   required
                   value={newBatchNumber}
@@ -988,8 +1012,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Quantity</label>
+                <label htmlFor="batch-qty-input" className="block font-medium text-[#374151] mb-1">Quantity</label>
                 <input
+                  id="batch-qty-input"
                   type="number"
                   min={1}
                   max={5000}
@@ -1000,8 +1025,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Min Safety Stock</label>
+                <label htmlFor="batch-min-input" className="block font-medium text-[#374151] mb-1">Min Safety Stock</label>
                 <input
+                  id="batch-min-input"
                   type="number"
                   min={0}
                   max={1000}
@@ -1015,8 +1041,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Manufacturing Date</label>
+                <label htmlFor="batch-mfg-input" className="block font-medium text-[#374151] mb-1">Manufacturing Date</label>
                 <input
+                  id="batch-mfg-input"
                   type="date"
                   required
                   value={newMfgDate}
@@ -1025,8 +1052,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#374151] mb-1">Expiry Date</label>
+                <label htmlFor="batch-exp-input" className="block font-medium text-[#374151] mb-1">Expiry Date</label>
                 <input
+                  id="batch-exp-input"
                   type="date"
                   required
                   value={newExpDate}

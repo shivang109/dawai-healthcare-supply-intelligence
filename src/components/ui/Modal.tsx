@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -16,12 +16,22 @@ export const Modal: React.FC<ModalProps> = ({
   maxWidthClass = 'max-w-lg',
   children,
 }) => {
+  const dialogRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
+    const previousActive = document.activeElement as HTMLElement | null;
+    dialogRef.current?.focus();
+
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      if (previousActive && typeof previousActive.focus === 'function') {
+        previousActive.focus();
+      }
+    };
   }, [onClose]);
 
   const titleId = `modal-title-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
@@ -35,12 +45,14 @@ export const Modal: React.FC<ModalProps> = ({
       onClick={onClose}
     >
       <div
-        className={`bg-white border border-[#DDE6DD] rounded-xl w-full ${maxWidthClass} my-6 shadow-xl overflow-hidden`}
+        ref={dialogRef}
+        tabIndex={-1}
+        className={`bg-white border border-[#DDE6DD] rounded-xl w-full ${maxWidthClass} my-6 shadow-xl overflow-hidden focus:outline-none`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-[#E5ECE5] bg-[#FAFDF9] flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <h3 id={titleId} className="font-display text-base font-bold text-[#171717]">
+            <h3 id={titleId} className="font-editorial text-lg text-[#171717]">
               {title}
             </h3>
             {subtitle && <p className="mt-0.5 text-xs text-[#718096]">{subtitle}</p>}

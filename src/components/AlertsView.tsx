@@ -68,7 +68,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
     <div className="space-y-5">
       <div className="bg-white border border-[#DDE6DD] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-sm font-bold text-[#171717]">
+          <h2 className="font-editorial text-lg text-[#171717]">
             Alerts & Operational Notifications
           </h2>
           <p className="text-xs text-[#718096]">

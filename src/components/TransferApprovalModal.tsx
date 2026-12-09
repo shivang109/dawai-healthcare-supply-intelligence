@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   ArrowRight,
@@ -37,12 +37,22 @@ export const TransferApprovalModal: React.FC<TransferApprovalModalProps> = ({
   const [loadingAi, setLoadingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
+    const previousActive = document.activeElement as HTMLElement | null;
+    dialogRef.current?.focus();
+
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      if (previousActive && typeof previousActive.focus === 'function') {
+        previousActive.focus();
+      }
+    };
   }, [onClose]);
 
   const canAuthorize = getPermissions(currentUser.role).canApproveTransfers;
@@ -92,7 +102,9 @@ export const TransferApprovalModal: React.FC<TransferApprovalModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="bg-white border border-[#DDE6DD] rounded-xl w-full max-w-2xl my-6 overflow-hidden shadow-xl"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="bg-white border border-[#DDE6DD] rounded-xl w-full max-w-2xl my-6 overflow-hidden shadow-xl focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -107,7 +119,7 @@ export const TransferApprovalModal: React.FC<TransferApprovalModalProps> = ({
             </div>
             <h3
               id="transfer-modal-title"
-              className="mt-1 font-display text-lg font-bold text-[#171717]"
+              className="mt-1 font-editorial text-xl text-[#171717]"
             >
               Review Stock Redistribution: {proposal.medicineName}
             </h3>

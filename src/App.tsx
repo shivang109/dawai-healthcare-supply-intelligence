@@ -275,7 +275,31 @@ export default function App() {
       return;
     }
 
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const validSupplierBatches = state.batches
+      .filter(
+        (b) =>
+          b.facilityId === proposal.fromFacilityId &&
+          b.medicineId === proposal.medicineId &&
+          b.availableQuantity > 0 &&
+          b.expiryDate > todayStr
+      )
+      .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+
+    const totalValidStock = validSupplierBatches.reduce((s, b) => s + b.availableQuantity, 0);
+    if (approvedQty <= 0 || totalValidStock < approvedQty) {
+      showToast(
+        `Cannot approve ${approvedQty} ${proposal.unit}: only ${totalValidStock} valid (unexpired) ${proposal.unit} available at ${proposal.fromFacilityShortName}.`
+      );
+      return;
+    }
+
     setState((prev) => {
+      const alreadyDecided = prev.transfers.some(
+        (t) => t.id === proposal.id && (t.status === 'Approved' || t.status === 'Rejected')
+      );
+      if (alreadyDecided) return prev;
+
       let remainingToDeduct = approvedQty;
       const updatedBatches = prev.batches.map((b) => ({ ...b }));
 
@@ -284,21 +308,10 @@ export default function App() {
           (b) =>
             b.facilityId === proposal.fromFacilityId &&
             b.medicineId === proposal.medicineId &&
-            b.availableQuantity > 0
+            b.availableQuantity > 0 &&
+            b.expiryDate > todayStr
         )
         .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
-
-      let transferredExpiry = proposal.batchExpiryDate;
-      let transferredMfg = addDaysISO(new Date(), -150);
-
-      for (const sb of supplierBatches) {
-        if (remainingToDeduct <= 0) break;
-        const take = Math.min(sb.availableQuantity, remainingToDeduct);
-        sb.availableQuantity -= take;
-        remainingToDeduct -= take;
-        transferredExpiry = sb.expiryDate;
-        transferredMfg = sb.manufacturingDate;
-      }
 
       const existingReceiverMin =
         updatedBatches.find(
@@ -306,21 +319,37 @@ export default function App() {
             b.facilityId === proposal.toFacilityId && b.medicineId === proposal.medicineId
         )?.minimumStockLevel ?? 18;
 
-      updatedBatches.push({
-        id: `b-trf-${Date.now()}`,
-        batchNumber: `${proposal.batchNumber}-T`,
-        facilityId: proposal.toFacilityId,
-        medicineId: proposal.medicineId,
-        manufacturingDate: transferredMfg,
-        expiryDate: transferredExpiry,
-        availableQuantity: approvedQty,
-        reservedQuantity: 0,
-        minimumStockLevel: existingReceiverMin,
-      });
+      let totalDeducted = 0;
+      const nowStamp = Date.now();
+      let splitIdx = 0;
+
+      for (const sb of supplierBatches) {
+        if (remainingToDeduct <= 0) break;
+        const take = Math.min(sb.availableQuantity, remainingToDeduct);
+        if (take <= 0) continue;
+        sb.availableQuantity -= take;
+        remainingToDeduct -= take;
+        totalDeducted += take;
+        splitIdx += 1;
+
+        updatedBatches.push({
+          id: `b-trf-${nowStamp}-${splitIdx}`,
+          batchNumber: splitIdx === 1 ? `${sb.batchNumber}-T` : `${sb.batchNumber}-T${splitIdx}`,
+          facilityId: proposal.toFacilityId,
+          medicineId: proposal.medicineId,
+          manufacturingDate: sb.manufacturingDate,
+          expiryDate: sb.expiryDate,
+          availableQuantity: take,
+          reservedQuantity: 0,
+          minimumStockLevel: existingReceiverMin,
+        });
+      }
+
+      if (totalDeducted <= 0) return prev;
 
       const finalizedTransfer: TransferProposal = {
         ...proposal,
-        recommendedQuantity: approvedQty,
+        recommendedQuantity: totalDeducted,
         status: 'Approved',
         decidedAt: new Date().toISOString(),
         decidedBy: user?.name ?? 'Administrator',
@@ -336,7 +365,7 @@ export default function App() {
         auditLogs: [
           appendAudit(
             'Transfer Approved',
-            `${proposal.medicineName} · ${approvedQty} ${proposal.unit}`,
+            `${proposal.medicineName} · ${totalDeducted} ${proposal.unit}`,
             `${proposal.fromFacilityShortName} → ${proposal.toFacilityShortName} (Batch ${proposal.batchNumber}). ${notes}`
           ),
           ...prev.auditLogs,
@@ -404,26 +433,37 @@ export default function App() {
     const toPred = intel.predictions.find(
       (p) => p.facilityId === payload.toFacilityId && p.medicineId === payload.medicineId
     );
+    const todayStr = new Date().toISOString().slice(0, 10);
     const fefoBatch = state.batches
       .filter(
         (b) =>
           b.facilityId === payload.fromFacilityId &&
           b.medicineId === payload.medicineId &&
-          b.availableQuantity > 0
+          b.availableQuantity > 0 &&
+          b.expiryDate > todayStr
       )
       .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))[0];
 
-    if (!med || !fromFac || !toFac || !fromPred || !toPred || !fefoBatch) {
-      showToast('Unable to create transfer: supplying facility has no active batch on shelf.');
+    if (!med || !fromFac || !toFac || !fromPred || !fefoBatch) {
+      showToast('Unable to create transfer: supplying facility has no valid unexpired batch on shelf.');
       return;
     }
 
-    if (payload.quantity > fromPred.currentStock) {
+    if (payload.fromFacilityId === payload.toFacilityId) {
+      showToast('Supplying and receiving facilities must be different.');
+      return;
+    }
+
+    if (payload.quantity <= 0 || payload.quantity > fromPred.currentStock) {
       showToast(
         `Unable to propose ${payload.quantity} ${med.unit}: ${fromFac.shortName} only has ${fromPred.currentStock} ${med.unit} available.`
       );
       return;
     }
+
+    const toCurrentStock = toPred?.currentStock ?? 0;
+    const toAvgDaily = toPred?.avgDailyConsumption ?? 0;
+    const toDaysBefore = toPred?.daysRemaining ?? 0;
 
     const shelfLifeDays = Math.max(
       1,
@@ -433,11 +473,10 @@ export default function App() {
       )
     );
     const transitHours = fromFac.transitHoursTo[toFac.id] ?? 2.5;
-    const toDaysAfter = Number(
-      ((toPred.currentStock + payload.quantity) / Math.max(0.5, toPred.avgDailyConsumption)).toFixed(
-        1
-      )
-    );
+    const toDaysAfter =
+      toAvgDaily > 0
+        ? Number(((toCurrentStock + payload.quantity) / toAvgDaily).toFixed(1))
+        : 999;
 
     const proposal: TransferProposal = {
       id: `TRF-MAN-${Date.now().toString().slice(-5)}`,
@@ -458,12 +497,12 @@ export default function App() {
       fromCurrentStock: fromPred.currentStock,
       fromSafetyStock: fromPred.minimumStockLevel,
       fromPostTransferStock: fromPred.currentStock - payload.quantity,
-      toCurrentStock: toPred.currentStock,
-      toAvgDailyConsumption: toPred.avgDailyConsumption,
-      toDaysRemainingBefore: toPred.daysRemaining,
+      toCurrentStock,
+      toAvgDailyConsumption: toAvgDaily,
+      toDaysRemainingBefore: toDaysBefore,
       toDaysRemainingAfter: toDaysAfter,
       transitHours,
-      priority: toPred.riskLevel === 'Critical' ? 'Critical' : 'High',
+      priority: toPred?.riskLevel === 'Critical' || toCurrentStock <= 0 ? 'Critical' : 'High',
       reason: payload.reason,
       assumptions: [
         `Manual proposal submitted by ${user?.name ?? 'User'} (${user?.role ?? 'Staff'}).`,
@@ -638,6 +677,23 @@ export default function App() {
     const fac = state.facilities.find((f) => f.id === payload.facilityId);
     const todayStr = new Date().toISOString().slice(0, 10);
 
+    const validShelfStock = state.batches
+      .filter(
+        (b) =>
+          b.facilityId === payload.facilityId &&
+          b.medicineId === payload.medicineId &&
+          b.availableQuantity > 0 &&
+          b.expiryDate > todayStr
+      )
+      .reduce((s, b) => s + b.availableQuantity, 0);
+
+    if (payload.quantity <= 0 || validShelfStock < payload.quantity) {
+      showToast(
+        `Cannot dispense ${payload.quantity} ${med?.unit ?? 'units'}: only ${validShelfStock} valid unexpired units available.`
+      );
+      return;
+    }
+
     setState((prev) => {
       let remaining = payload.quantity;
       const updatedBatches = prev.batches.map((b) => ({ ...b }));
@@ -646,7 +702,8 @@ export default function App() {
           (b) =>
             b.facilityId === payload.facilityId &&
             b.medicineId === payload.medicineId &&
-            b.availableQuantity > 0
+            b.availableQuantity > 0 &&
+            b.expiryDate > todayStr
         )
         .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
 
@@ -812,22 +869,26 @@ export default function App() {
       return;
     }
 
-    setState((prev) => ({
-      ...prev,
-      purchaseOrders: prev.purchaseOrders.map((po) =>
-        po.id === poId
-          ? { ...po, status: 'Ordered', approvedBy: user?.name ?? 'Administrator' }
-          : po
-      ),
-      auditLogs: [
-        appendAudit(
-          'Purchase Order Created',
-          `${poId} Approved & Dispatched`,
-          `Approved supplier purchase order ${poId} for fulfillment.`
+    setState((prev) => {
+      const target = prev.purchaseOrders.find((po) => po.id === poId);
+      if (!target || target.status !== 'Pending Approval') return prev;
+      return {
+        ...prev,
+        purchaseOrders: prev.purchaseOrders.map((po) =>
+          po.id === poId
+            ? { ...po, status: 'Ordered', approvedBy: user?.name ?? 'Administrator' }
+            : po
         ),
-        ...prev.auditLogs,
-      ],
-    }));
+        auditLogs: [
+          appendAudit(
+            'Purchase Order Created',
+            `${poId} Approved & Dispatched`,
+            `Approved supplier purchase order ${poId} for fulfillment.`
+          ),
+          ...prev.auditLogs,
+        ],
+      };
+    });
     showToast(`Purchase order ${poId} approved and marked Ordered.`);
   };
 
@@ -837,33 +898,39 @@ export default function App() {
       return;
     }
 
-    setState((prev) => ({
-      ...prev,
-      purchaseOrders: prev.purchaseOrders.map((po) =>
-        po.id === poId ? { ...po, status: 'Cancelled' } : po
-      ),
-      auditLogs: [
-        appendAudit(
-          'Purchase Order Cancelled',
-          `${poId} Cancelled`,
-          `Cancelled purchase order ${poId} prior to delivery.`
+    setState((prev) => {
+      const target = prev.purchaseOrders.find((po) => po.id === poId);
+      if (!target || target.status !== 'Pending Approval') return prev;
+      return {
+        ...prev,
+        purchaseOrders: prev.purchaseOrders.map((po) =>
+          po.id === poId ? { ...po, status: 'Cancelled' } : po
         ),
-        ...prev.auditLogs,
-      ],
-    }));
+        auditLogs: [
+          appendAudit(
+            'Purchase Order Cancelled',
+            `${poId} Cancelled`,
+            `Cancelled purchase order ${poId} prior to delivery.`
+          ),
+          ...prev.auditLogs,
+        ],
+      };
+    });
     showToast(`Purchase order ${poId} cancelled.`);
   };
 
   const handleReceivePurchaseOrder = (poId: string) => {
     const po = state.purchaseOrders.find((p) => p.id === poId);
-    if (!po) return;
+    if (!po || po.status !== 'Ordered') return;
     const today = new Date();
     const newBatchNumber = `PO-${po.id.slice(-3)}-${today.toISOString().slice(5, 10).replace('-', '')}`;
 
     setState((prev) => {
+      const currentPo = prev.purchaseOrders.find((item) => item.id === poId);
+      if (!currentPo || currentPo.status !== 'Ordered') return prev;
       const existingMin =
         prev.batches.find(
-          (b) => b.facilityId === po.facilityId && b.medicineId === po.medicineId
+          (b) => b.facilityId === currentPo.facilityId && b.medicineId === currentPo.medicineId
         )?.minimumStockLevel ?? 20;
 
       return {
@@ -876,11 +943,11 @@ export default function App() {
           {
             id: `b-po-${Date.now()}`,
             batchNumber: newBatchNumber,
-            facilityId: po.facilityId,
-            medicineId: po.medicineId,
+            facilityId: currentPo.facilityId,
+            medicineId: currentPo.medicineId,
             manufacturingDate: addDaysISO(today, -20),
             expiryDate: addDaysISO(today, 300),
-            availableQuantity: po.quantity,
+            availableQuantity: currentPo.quantity,
             reservedQuantity: 0,
             minimumStockLevel: existingMin,
           },
@@ -888,8 +955,8 @@ export default function App() {
         auditLogs: [
           appendAudit(
             'Purchase Order Received',
-            `${po.id} · +${po.quantity} ${po.unit} ${po.medicineName}`,
-            `Shipment received at ${po.facilityName}. Credited fresh batch ${newBatchNumber}.`
+            `${currentPo.id} · +${currentPo.quantity} ${currentPo.unit} ${currentPo.medicineName}`,
+            `Shipment received at ${currentPo.facilityName}. Credited fresh batch ${newBatchNumber}.`
           ),
           ...prev.auditLogs,
         ],
@@ -1025,7 +1092,13 @@ export default function App() {
 
   return (
     <ErrorBoundary fallbackTitle="DAWAI Workspace Error">
-      <div className="min-h-screen bg-[#F5F8F5] text-[#171717] flex">
+      <div className="dawai-dashboard min-h-screen bg-[#F5F8F5] text-[#171717] flex">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-[#4F7942] focus:text-white focus:text-xs focus:font-semibold focus:shadow-lg"
+        >
+          Skip to main content
+        </a>
         {/* Desktop Sidebar Navigation (256px) */}
         <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-[#DDE6DD] z-30">
           <div className="h-16 px-5 flex items-center justify-between border-b border-[#E5ECE5]">
@@ -1051,10 +1124,10 @@ export default function App() {
                   type="button"
                   onClick={() => setActiveModule(item.id)}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                  className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 text-xs rounded-lg transition-colors cursor-pointer ${
                     isActive
-                      ? 'bg-[#4F7942] text-white shadow-xs'
-                      : 'text-[#374151] hover:bg-[#F1F6F1] hover:text-[#171717]'
+                      ? 'bg-[#4F7942] text-white shadow-xs font-semibold'
+                      : 'text-[#374151] hover:bg-[#F1F6F1] hover:text-[#171717] font-medium'
                   }`}
                 >
                   <span className="flex items-center gap-2.5 truncate">
@@ -1063,11 +1136,13 @@ export default function App() {
                         isActive ? 'text-white' : 'text-[#718096]'
                       }`}
                     />
-                    <span className="truncate">{item.label}</span>
+                    <span className={`truncate font-nav ${isActive ? 'font-semibold' : 'font-medium'}`}>
+                      {item.label}
+                    </span>
                   </span>
                   {count > 0 && (
                     <span
-                      className={`font-mono text-[11px] tabular-nums font-semibold ${
+                      className={`text-[11px] tabular-nums font-semibold ${
                         isActive ? 'text-[#E2F2DF]' : 'text-[#007FFF]'
                       }`}
                     >
@@ -1139,13 +1214,17 @@ export default function App() {
                         setActiveModule(item.id);
                         setMobileMenuOpen(false);
                       }}
-                      className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg ${
-                        isActive ? 'bg-[#4F7942] text-white' : 'text-[#374151] hover:bg-[#F1F6F1]'
+                      className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 text-sm rounded-lg ${
+                        isActive
+                          ? 'bg-[#4F7942] text-white font-semibold'
+                          : 'text-[#374151] hover:bg-[#F1F6F1] font-medium'
                       }`}
                     >
                       <span className="flex items-center gap-2.5">
                         <Icon className="w-4 h-4 shrink-0" />
-                        <span>{item.label}</span>
+                        <span className={`font-nav ${isActive ? 'font-semibold' : 'font-medium'}`}>
+                          {item.label}
+                        </span>
                       </span>
                       {count > 0 && (
                         <span className="font-mono text-xs tabular-nums font-semibold">
@@ -1192,7 +1271,7 @@ export default function App() {
                 <div className="flex items-center gap-2 text-xs text-[#718096] truncate">
                   <span className="hidden sm:inline font-semibold text-[#4F7942]">DAWAI</span>
                   <span className="hidden sm:inline" aria-hidden="true">/</span>
-                  <h1 className="font-display text-sm sm:text-base font-bold text-[#171717] truncate">
+                  <h1 className="font-editorial text-lg sm:text-[21px] text-[#171717] truncate">
                     {activeMeta.title}
                   </h1>
                 </div>
@@ -1256,7 +1335,7 @@ export default function App() {
           )}
 
           {/* Active Module Viewport */}
-          <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+          <main id="main-content" tabIndex={-1} className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto focus:outline-none">
             <ErrorBoundary fallbackTitle={`Error rendering ${activeMeta.title}`}>
               {activeModule === 'dashboard' && (
                 <DashboardView
@@ -1321,7 +1400,14 @@ export default function App() {
                 />
               )}
 
-              {activeModule === 'assistant' && <AiAssistantView state={state} intel={intel} />}
+              {activeModule === 'assistant' && (
+                <AiAssistantView
+                  state={state}
+                  intel={intel}
+                  selectedFacilityFilter={selectedFacilityFilter}
+                  currentUser={user}
+                />
+              )}
 
               {activeModule === 'alerts' && (
                 <AlertsView

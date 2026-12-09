@@ -155,7 +155,7 @@ export const PredictionsView: React.FC<PredictionsViewProps> = ({
       {/* Filter Bar */}
       <div className="bg-white border border-[#DDE6DD] rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-sm font-bold text-[#171717]">
+          <h2 className="font-editorial text-lg text-[#171717]">
             Predictive Stockout Intelligence
           </h2>
           <p className="text-xs text-[#718096]">
@@ -223,12 +223,12 @@ export const PredictionsView: React.FC<PredictionsViewProps> = ({
                     </span>
                   )}
                 </div>
-                <h3 className="mt-1 font-display text-lg font-bold text-[#171717]">
+                <h3 className="mt-1 font-editorial text-xl sm:text-2xl text-[#171717]">
                   {activePrediction.medicineName}
                   {activePrediction.scenarioAlias ? ` (${activePrediction.scenarioAlias})` : ''}
                 </h3>
               </div>
-              <div className="text-right font-mono tabular-nums">
+              <div className="text-right tabular-nums">
                 <div className="text-xs text-[#718096]">Predicted Stockout</div>
                 <div className="text-sm font-semibold text-[#171717]">
                   {activePrediction.predictedStockoutDate}{' '}
@@ -309,7 +309,7 @@ export const PredictionsView: React.FC<PredictionsViewProps> = ({
 
           <div className="lg:col-span-5 flex flex-col justify-between border-t lg:border-t-0 lg:border-l border-[#E5ECE5] pt-4 lg:pt-0 lg:pl-6 space-y-4">
             <div>
-              <h4 className="font-display text-sm font-bold text-[#171717]">
+              <h4 className="font-editorial text-base text-[#171717]">
                 Explainable Risk Analysis
               </h4>
               <p className="mt-1.5 text-xs text-[#374151] leading-relaxed">
@@ -398,7 +398,10 @@ export const PredictionsView: React.FC<PredictionsViewProps> = ({
               <tr className="border-b border-[#E5ECE5] bg-[#FAFDF9] text-[11px] font-semibold text-[#718096]">
                 <th className="py-3 px-4">Medicine</th>
                 <th className="py-3 px-3">Facility</th>
-                <th className="py-3 px-3 text-right">
+                <th
+                  className="py-3 px-3 text-right"
+                  aria-sort={sortBy === 'stock' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('stock')}
@@ -409,7 +412,10 @@ export const PredictionsView: React.FC<PredictionsViewProps> = ({
                   </button>
                 </th>
                 <th className="py-3 px-3 text-right">Avg Daily Use</th>
-                <th className="py-3 px-3 text-right">
+                <th
+                  className="py-3 px-3 text-right"
+                  aria-sort={sortBy === 'days' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('days')}
@@ -420,7 +426,10 @@ export const PredictionsView: React.FC<PredictionsViewProps> = ({
                   </button>
                 </th>
                 <th className="py-3 px-3 text-right">Est. Stockout Date</th>
-                <th className="py-3 px-3 text-right">
+                <th
+                  className="py-3 px-3 text-right"
+                  aria-sort={sortBy === 'confidence' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('confidence')}
@@ -430,7 +439,10 @@ export const PredictionsView: React.FC<PredictionsViewProps> = ({
                     <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
-                <th className="py-3 px-3">
+                <th
+                  className="py-3 px-3"
+                  aria-sort={sortBy === 'risk' ? (sortAsc ? 'ascending' : 'descending') : 'none'}
+                >
                   <button
                     type="button"
                     onClick={() => toggleSort('risk')}
